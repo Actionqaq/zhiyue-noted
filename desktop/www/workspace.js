@@ -6,12 +6,20 @@ const state = { cards: [], chapters: [], folder: 'all', note: null, busy: false,
 let objectUrl = null;
 let searchTimer = null;
 let messageTimer = null;
+const folderAnimations = new Map();
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 const graph = createGraphView($('graph-view'), {
   onOpenNote: openNoteInFolder,
   onEditNote: editNoteProperties,
   onChanged: () => reloadAll(),
   onMessage: (text, isError) => message(text, isError)
 });
+const contextMenu = node('div', 'workspace-context-menu');
+contextMenu.id = 'workspace-context-menu';
+contextMenu.hidden = true;
+contextMenu.setAttribute('role', 'menu');
+document.body.append(contextMenu);
+let contextTrigger = null;
 
 function node(tag, className, text) {
   const element = document.createElement(tag);
@@ -49,10 +57,11 @@ function writeOptions(method, value) {
 }
 function setBusy(value) {
   state.busy = value;
+  if (value) closeContextMenu();
   $('editor-fields').disabled = value;
-  for (const id of ['new-note', 'empty-create', 'new-folder', 'save-note', 'close-editor', 'save-folder', 'close-folder', 'cancel-folder', 'folder-name', 'edit-note', 'delete-note', 'folder-up', 'folder-down']) $(id).disabled = value;
+  for (const id of ['new-note', 'empty-create', 'new-folder', 'save-note', 'close-editor', 'save-folder', 'close-folder', 'cancel-folder', 'folder-name', 'edit-note', 'delete-note', 'folder-up', 'folder-down', 'rename-folder', 'delete-folder']) $(id).disabled = value;
   document.querySelectorAll('[draggable]').forEach(element => { element.draggable = !value; });
-  $('note-form').setAttribute('aria-busy', String(value));
+  for (const id of ['note-form', 'folder-form', 'move-form']) $(id).setAttribute('aria-busy', String(value));
   if (!value) renderFolderTools();
 }
 function folderPath(id) {
@@ -73,36 +82,96 @@ function siblings(parentId) {
   return state.chapters.filter(item => (item.parentId ?? null) === (parentId ?? null)).sort((a, b) => a.position - b.position || a.id - b.id);
 }
 function currentParent() { return typeof state.folder === 'number' ? state.folder : null; }
+function toggleFolder(chapter, toggle, contents) {
+  const collapsed = !state.collapsed.has(chapter.id);
+  const fromHeight = contents.hidden ? 0 : contents.getBoundingClientRect().height;
+  const fromOpacity = contents.hidden ? 0 : Number(getComputedStyle(contents).opacity);
+  folderAnimations.get(chapter.id)?.cancel();
+  folderAnimations.delete(chapter.id);
+  if (collapsed) state.collapsed.add(chapter.id); else state.collapsed.delete(chapter.id);
+  toggle.setAttribute('aria-expanded', String(!collapsed));
+  toggle.setAttribute('aria-label', `${collapsed ? '展开' : '收起'} ${chapter.name}`);
+  contents.inert = collapsed;
+  if (reducedMotion.matches) {
+    contents.hidden = collapsed;
+    contents.classList.remove('animating');
+    return;
+  }
+  contents.hidden = false;
+  contents.classList.add('animating');
+  const animation = contents.animate([
+    { height: `${fromHeight}px`, opacity: fromOpacity },
+    { height: `${collapsed ? 0 : contents.scrollHeight}px`, opacity: collapsed ? 0 : 1 }
+  ], { duration: 240, easing: 'cubic-bezier(.2, .7, .2, 1)', fill: 'both' });
+  folderAnimations.set(chapter.id, animation);
+  animation.onfinish = () => {
+    if (folderAnimations.get(chapter.id) !== animation) return;
+    contents.hidden = collapsed;
+    contents.classList.remove('animating');
+    folderAnimations.delete(chapter.id);
+    animation.cancel();
+  };
+}
 function renderTree() {
+  closeContextMenu();
+  for (const animation of folderAnimations.values()) animation.cancel();
+  folderAnimations.clear();
   const tree = $('folder-tree');
   tree.replaceChildren();
   const visited = new Set();
-  function renderBranch(chapter, depth, hiddenByParent = false) {
+  function renderTreeNote(card, depth, parent) {
+    const row = node('li', 'tree-note-row');
+    row.dataset.depth = String(depth);
+    row.style.setProperty('--indent', `${Math.min(depth, 8) * 12}px`);
+    const button = node('button', 'tree-note-button');
+    button.type = 'button';
+    button.dataset.id = String(card.id);
+    button.setAttribute('aria-haspopup', 'menu');
+    button.classList.toggle('selected', state.note?.id === card.id);
+    button.setAttribute('aria-pressed', String(state.note?.id === card.id));
+    button.title = `${card.question}\n${folderPath(card.chapterId)} · 点击阅读；右键操作；拖动归档`;
+    button.draggable = !state.busy;
+    const icon = node('span', 'tree-note-icon', '▤');
+    icon.setAttribute('aria-hidden', 'true');
+    button.append(icon, node('span', 'tree-note-name', card.question));
+    button.addEventListener('click', () => openNoteInFolder(card.id));
+    button.addEventListener('dragstart', event => startDrag(event, 'note', card.id));
+    row.append(button);
+    parent.append(row);
+  }
+  function renderBranch(chapter, depth, parent) {
     if (visited.has(chapter.id)) return;
     visited.add(chapter.id);
     const children = siblings(chapter.id);
-    const row = node('li', 'folder-row');
+    const cards = state.cards.filter(card => card.chapterId === chapter.id);
+    const expandable = children.length > 0 || cards.length > 0;
+    const branch = node('li', 'folder-branch');
+    branch.dataset.id = String(chapter.id);
+    const row = node('div', 'folder-row');
+    const contents = node('ul', 'folder-children');
+    contents.hidden = !expandable || state.collapsed.has(chapter.id);
+    contents.inert = contents.hidden;
     row.dataset.id = String(chapter.id);
     row.dataset.depth = String(depth);
     row.style.setProperty('--indent', `${Math.min(depth, 8) * 12}px`);
     row.classList.toggle('selected', state.folder === chapter.id);
-    row.hidden = hiddenByParent;
     row.draggable = !state.busy;
-    const toggle = node('button', 'folder-toggle', children.length ? state.collapsed.has(chapter.id) ? '›' : '⌄' : '·');
+    const toggle = node('button', 'folder-toggle');
+    const chevron = node('span', 'folder-chevron', expandable ? '›' : '·');
+    chevron.setAttribute('aria-hidden', 'true');
+    toggle.append(chevron);
     toggle.type = 'button';
-    toggle.title = children.length ? '展开或收起子文件夹' : '没有子文件夹';
+    toggle.title = expandable ? '展开或收起笔记与子文件夹' : '空文件夹';
     toggle.setAttribute('aria-label', `${state.collapsed.has(chapter.id) ? '展开' : '收起'} ${chapter.name}`);
-    toggle.setAttribute('aria-expanded', String(!state.collapsed.has(chapter.id)));
-    toggle.disabled = !children.length;
-    toggle.addEventListener('click', () => {
-      if (state.collapsed.has(chapter.id)) state.collapsed.delete(chapter.id); else state.collapsed.add(chapter.id);
-      renderTree();
-    });
+    if (expandable) toggle.setAttribute('aria-expanded', String(!state.collapsed.has(chapter.id)));
+    toggle.disabled = !expandable;
+    toggle.addEventListener('click', () => toggleFolder(chapter, toggle, contents));
     const button = node('button', 'folder-open');
     button.type = 'button';
     button.title = folderPath(chapter.id);
+    button.setAttribute('aria-haspopup', 'menu');
     button.setAttribute('aria-pressed', String(state.folder === chapter.id));
-    const count = state.cards.filter(card => card.chapterId === chapter.id).length;
+    const count = cards.length;
     const countLabel = node('span', 'folder-count', String(count));
     countLabel.title = `此文件夹直接收纳 ${count} 篇笔记，不受搜索和分类筛选影响`;
     button.append(node('span', 'folder-icon', '▱'), node('span', 'folder-name', chapter.name), countLabel);
@@ -112,12 +181,15 @@ function renderTree() {
     row.addEventListener('dragover', event => folderDragOver(event, row));
     row.addEventListener('dragleave', event => { if (!row.contains(event.relatedTarget)) clearDropClasses(row); });
     row.addEventListener('drop', event => dropOnFolder(event, chapter, row));
-    tree.append(row);
-    for (const child of children) renderBranch(child, depth + 1, hiddenByParent || state.collapsed.has(chapter.id));
+    branch.append(row, contents);
+    parent.append(branch);
+    for (const child of children) renderBranch(child, depth + 1, contents);
+    for (const card of cards) renderTreeNote(card, depth + 1, contents);
   }
-  for (const root of siblings(null)) renderBranch(root, 0);
-  for (const chapter of state.chapters) if (!visited.has(chapter.id)) renderBranch(chapter, 0);
-  $('folder-empty').hidden = state.chapters.length !== 0;
+  for (const root of siblings(null)) renderBranch(root, 0, tree);
+  for (const chapter of state.chapters) if (!visited.has(chapter.id)) renderBranch(chapter, 0, tree);
+  for (const card of state.cards) if (card.chapterId == null) renderTreeNote(card, 0, tree);
+  $('folder-empty').hidden = state.chapters.length !== 0 || state.cards.length !== 0;
   $('all-notes').classList.toggle('selected', state.folder === 'all');
   $('all-notes').setAttribute('aria-pressed', String(state.folder === 'all'));
   $('unfiled-notes').classList.toggle('selected', state.folder === null);
@@ -138,6 +210,8 @@ function renderFolderTools() {
   $('selected-folder-label').textContent = selected.name;
   $('folder-up').disabled = state.busy || index <= 0;
   $('folder-down').disabled = state.busy || index >= family.length - 1;
+  $('rename-folder').disabled = state.busy;
+  $('delete-folder').disabled = state.busy;
 }
 function chooseFolder(id) {
   state.detailRead++;
@@ -159,15 +233,37 @@ function renderCategories() {
 function notesInCurrentFolder() {
   return state.cards.filter(card => state.folder === 'all' || (card.chapterId ?? null) === state.folder);
 }
+function searchPattern(keyword, flags = 'iu') {
+  return new RegExp(keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), flags);
+}
+function matchesKeyword(text, keyword) { return !keyword || searchPattern(keyword).test(text); }
+function appendSearchText(target, text, keyword) {
+  if (!keyword) { target.textContent = text; return; }
+  let cursor = 0;
+  for (const match of text.matchAll(searchPattern(keyword, 'giu'))) {
+    target.append(document.createTextNode(text.slice(cursor, match.index)), node('mark', 'search-hit', match[0]));
+    cursor = match.index + match[0].length;
+  }
+  target.append(document.createTextNode(text.slice(cursor)));
+}
+function searchExcerpt(text, keyword) {
+  if (!keyword) return text;
+  const match = searchPattern(keyword).exec(text);
+  let start = match ? Math.max(0, match.index - 18) : 0;
+  let end = Math.min(text.length, Math.max(start + 120, match ? match.index + match[0].length : 0));
+  if (start > 0 && /[\uDC00-\uDFFF]/.test(text[start])) start--;
+  if (end < text.length && /[\uDC00-\uDFFF]/.test(text[end])) end++;
+  return (start ? '…' : '') + text.slice(start, end) + (end < text.length ? '…' : '');
+}
 function filteredNotes() {
-  const keyword = $('search-input').value.trim().toLocaleLowerCase();
+  const keyword = $('search-input').value.trim();
   const category = $('category-filter').value;
   return notesInCurrentFolder().filter(card => (!category || card.category === category)
-    && (!keyword || `${card.question}\n${card.answer}`.toLocaleLowerCase().includes(keyword)));
+    && matchesKeyword(`${card.question}\n${card.answer}`, keyword));
 }
 function clearBlockingFilters(card) {
-  const keyword = $('search-input').value.trim().toLocaleLowerCase();
-  if (keyword && !`${card.question}\n${card.answer}`.toLocaleLowerCase().includes(keyword)) $('search-input').value = '';
+  const keyword = $('search-input').value.trim();
+  if (!matchesKeyword(`${card.question}\n${card.answer}`, keyword)) $('search-input').value = '';
   if ($('category-filter').value && $('category-filter').value !== card.category) $('category-filter').value = '';
 }
 function expandFolderAncestors(id) {
@@ -178,15 +274,20 @@ function expandFolderAncestors(id) {
     id = state.chapters.find(chapter => chapter.id === id)?.parentId ?? null;
   }
 }
-function openNoteInFolder(id) {
+async function openNoteInFolder(id) {
   const card = state.cards.find(item => item.id === id);
   if (!card) return false;
+  const restoreTreeFocus = $('folder-tree').contains(document.activeElement);
   clearBlockingFilters(card);
   expandFolderAncestors(card.chapterId);
+  setView('files');
   chooseFolder(card.chapterId ?? null);
-  return selectNote(id);
+  const opened = await selectNote(id);
+  if (opened && restoreTreeFocus && state.note?.id === id && document.activeElement === document.body) $('folder-tree').querySelector(`.tree-note-button[data-id="${id}"]`)?.focus({ preventScroll: true });
+  return opened;
 }
 function renderNotes() {
+  closeContextMenu();
   const cards = filteredNotes();
   if (state.note && !cards.some(card => card.id === state.note.id)) clearDetail(false);
   const folder = state.chapters.find(chapter => chapter.id === state.folder);
@@ -205,13 +306,18 @@ function renderNotes() {
   for (const card of cards) {
     const item = node('li', 'note-item');
     const button = node('button', 'note-button');
+    button.setAttribute('aria-haspopup', 'menu');
     button.type = 'button';
     button.dataset.id = String(card.id);
     button.classList.toggle('selected', state.note?.id === card.id);
     button.setAttribute('aria-pressed', String(state.note?.id === card.id));
     button.draggable = !state.busy;
-    button.title = '点击阅读；拖到文件夹可移动笔记';
-    button.append(node('span', 'note-list-title', card.question), node('span', 'note-list-excerpt', card.answer));
+    button.title = '点击阅读；右键可编辑、移动或删除；拖到文件夹可归档';
+    const title = node('span', 'note-list-title');
+    const excerpt = node('span', 'note-list-excerpt');
+    appendSearchText(title, card.question, keyword);
+    appendSearchText(excerpt, searchExcerpt(card.answer, keyword), keyword);
+    button.append(title, excerpt);
     const location = node('span', 'note-list-location', `文件夹：${folderPath(card.chapterId)}`);
     location.title = location.textContent;
     button.append(location);
@@ -223,7 +329,13 @@ function renderNotes() {
     item.append(button); list.append(item);
   }
   $('list-empty').hidden = cards.length > 0;
+  $('empty-title').textContent = hasFilters ? '没有匹配的笔记' : '这里还没有笔记';
   $('empty-hint').textContent = $('search-input').value.trim() || $('category-filter').value ? '试试其他关键词，或清除筛选。' : '点击“新建笔记”，写下第一个想法。';
+  document.querySelectorAll('.tree-note-button').forEach(button => {
+    const selected = Number(button.dataset.id) === state.note?.id;
+    button.classList.toggle('selected', selected);
+    button.setAttribute('aria-pressed', String(selected));
+  });
   if (state.view === 'review') renderReview();
 }
 function renderReview() {
@@ -323,9 +435,10 @@ async function loadCover(id, version) {
     }
   } catch (error) { if (version === state.detailRead) message(error.message || '封面暂时无法读取。', true); }
 }
-async function deleteNote() {
-  if (state.busy || !state.note) return;
-  const { id, question } = state.note;
+async function deleteNote(id = state.note?.id) {
+  const card = state.cards.find(item => item.id === id);
+  if (state.busy || !card) return;
+  const { question } = card;
   setBusy(true);
   try {
     const reviews = await jsonRequest(`/cards/${id}/reviews`);
@@ -354,28 +467,30 @@ function closeEditor(force = false) {
   $('editor-dialog').close();
   return true;
 }
-async function editNoteProperties(id) {
+async function editNote(id, options = {}) {
   if (state.busy) return;
   let card;
   setBusy(true);
   try { card = await jsonRequest(`/cards/${id}`); }
   catch (error) { message(error.message || '笔记读取失败，请重新读取后再编辑。', true); }
   finally { setBusy(false); }
-  if (card) openEditor(card, { properties: true, returnView: 'graph' });
+  if (card) openEditor(card, options);
 }
-async function openEditor(card = null, { properties = false, returnView = 'files' } = {}) {
+function editNoteProperties(id) { return editNote(id, { properties: true, returnView: 'graph' }); }
+async function openEditor(card = null, { properties = false, returnView = 'files', folderId = currentParent() } = {}) {
   if (state.busy) return;
+  closeContextMenu();
   if (state.editor && !closeEditor()) return;
   const version = ++state.editorVersion;
   const values = card ? { question: card.question, answer: card.answer, category: card.category } : { question: '', answer: '', category: '未分类' };
-  const targetFolder = card ? card.chapterId ?? null : currentParent();
+  const targetFolder = card ? card.chapterId ?? null : folderId;
   state.editor = { id: card?.id ?? null, targetFolder, returnView, baseline: JSON.stringify(values), contentSaved: card ? JSON.stringify(values) : null, membershipDone: !!card || targetFolder === null, coverAction: 'none', coverFile: null, unknownCreate: false };
   $('title-input').value = values.question; $('body-input').value = values.answer; $('category-input').value = values.category;
   $('cover-input').value = ''; $('editor-cover').hidden = true; $('editor-cover').removeAttribute('src'); $('editor-more').open = properties;
   $('editor-heading').textContent = properties ? '编辑笔记属性' : card ? '编辑笔记' : '新建笔记';
   $('editor-location').textContent = folderPath(targetFolder);
   $('save-note').textContent = card ? '保存修改' : '保存笔记';
-  editorMessage('内容保存在这台电脑上。');
+  editorMessage('Ctrl+S 保存并继续编辑；点击保存按钮后返回。');
   $('editor-dialog').showModal(); $('title-input').focus(); resizeTitle();
   if (card) {
     try {
@@ -408,7 +523,7 @@ function removeCover() {
   releasePreview(); $('cover-input').value = ''; $('editor-cover').hidden = true; $('editor-cover').removeAttribute('src');
   editorMessage('保存后将移除封面。');
 }
-async function saveNote(event) {
+async function saveNote(event, { keepOpen = false } = {}) {
   event.preventDefault();
   const editor = state.editor;
   if (!editor || state.busy) return;
@@ -417,6 +532,9 @@ async function saveNote(event) {
     editorMessage('请填写标题和正文；分类也不能仅包含空格。', true); return;
   }
   if (editor.unknownCreate && !window.confirm('上次新增的保存结果尚未确认。请先确认笔记列表中没有相同笔记，再重试，避免重复创建。是否仍要重试？')) return;
+  const focused = keepOpen ? document.activeElement : null;
+  const caret = typeof focused?.selectionStart === 'number' && typeof focused?.selectionEnd === 'number' ? { start: focused.selectionStart, end: focused.selectionEnd, direction: focused.selectionDirection, scroll: focused.scrollTop } : null;
+  const editorScroll = $('editor-fields').scrollTop;
   setBusy(true); $('save-note').textContent = '正在保存…';
   editorMessage('正在保存到本地…');
   let creating = false;
@@ -442,15 +560,17 @@ async function saveNote(event) {
       else options = { method: 'DELETE' };
       const response = await request(`/cards/${editor.id}/cover`, options);
       if (!response.ok) throw new Error(`笔记已保存为 #${editor.id}，封面尚未保存。${reason(response)} 可以再次保存重试封面。`);
+      state.editorVersion++;
       editor.coverAction = 'none'; editor.coverFile = null;
     }
     const savedId = editor.id;
-    closeEditor(true);
+    if (!keepOpen) closeEditor(true);
     const refreshed = editor.returnView === 'files'
       ? await reloadAll(savedId, { revealPreferred: true })
       : await reloadAll();
-    if (refreshed && editor.returnView === 'files') { setView('files'); $('files-view').classList.add('reading'); }
-    message(refreshed ? '笔记已保存。' : `笔记 #${savedId} 已保存，列表暂时读取失败。重新读取即可，无需再次创建。`, !refreshed);
+    if (!keepOpen && refreshed && editor.returnView === 'files') { setView('files'); $('files-view').classList.add('reading'); }
+    const notice = refreshed ? '已保存。' : `笔记 #${savedId} 已保存，列表暂时读取失败。重新读取即可，无需再次创建。`;
+    if (keepOpen) editorMessage(notice, !refreshed); else message(notice, !refreshed);
   } catch (error) {
     if (creating) editor.unknownCreate = true;
     const prefix = editor.id ? `已保存的笔记编号为 #${editor.id}。` : creating ? '无法确认是否已新增，请先读取列表核对，避免重复创建。' : '';
@@ -458,19 +578,32 @@ async function saveNote(event) {
   } finally {
     setBusy(false);
     $('save-note').textContent = state.editor?.id ? '继续保存' : '保存笔记';
+    if (keepOpen && state.editor === editor && $('editor-dialog').open && focused?.isConnected) {
+      focused.focus({ preventScroll: true });
+      if (caret) { focused.setSelectionRange(caret.start, caret.end, caret.direction); focused.scrollTop = caret.scroll; }
+      $('editor-fields').scrollTop = editorScroll;
+    }
   }
 }
-function openFolderDialog() {
+function openFolderDialog(folder = null, parentId = currentParent()) {
   if (state.busy) return;
-  $('folder-name').value = ''; $('folder-message').textContent = '';
-  $('folder-dialog').dataset.parent = currentParent() ?? '';
-  $('folder-location').textContent = currentParent() ? `创建于 ${folderPath(currentParent())}` : '创建于知识库顶层';
+  closeContextMenu();
+  if (folder) parentId = folder.parentId;
+  $('folder-name').value = folder?.name ?? ''; $('folder-message').textContent = '';
+  $('folder-dialog').dataset.id = folder?.id ?? '';
+  $('folder-dialog').dataset.baseline = $('folder-name').value;
+  $('folder-dialog').dataset.parent = parentId ?? '';
+  $('folder-heading').textContent = folder ? '重命名文件夹' : '新建文件夹';
+  $('save-folder').textContent = folder ? '保存名称' : '创建文件夹';
+  $('close-folder').setAttribute('aria-label', folder ? '取消重命名文件夹' : '取消新建文件夹');
+  $('folder-location').textContent = folder ? `当前路径：${folderPath(folder.id)}` : parentId ? `创建于 ${folderPath(parentId)}` : '创建于知识库顶层';
   $('folder-dialog').showModal(); $('folder-name').focus();
+  if (folder) $('folder-name').select();
 }
-function folderDirty() { return $('folder-dialog').open && Boolean($('folder-name').value.trim()); }
+function folderDirty() { return $('folder-dialog').open && $('folder-name').value !== $('folder-dialog').dataset.baseline; }
 function closeFolderDialog() {
   if (state.busy) return;
-  if (folderDirty() && !window.confirm('放弃新建这个文件夹吗？')) return;
+  if (folderDirty() && !window.confirm($('folder-dialog').dataset.id ? '放弃修改这个文件夹的名称吗？' : '放弃新建这个文件夹吗？')) return;
   $('folder-dialog').close();
 }
 async function saveFolder(event) {
@@ -479,20 +612,42 @@ async function saveFolder(event) {
   const name = $('folder-name').value;
   if (!name.trim()) { $('folder-message').textContent = '请输入文件夹名称。'; return; }
   const parentId = $('folder-dialog').dataset.parent ? Number($('folder-dialog').dataset.parent) : null;
-  setBusy(true); $('folder-message').textContent = '正在创建…';
+  const id = Number($('folder-dialog').dataset.id) || null;
+  const action = id ? '重命名' : '创建';
+  setBusy(true); $('folder-message').textContent = `正在${action}…`;
   let saved = false;
   try {
-    const chapter = await jsonRequest('/chapters', writeOptions('POST', { name, parentId }));
+    const chapter = await jsonRequest(id ? `/chapters/${id}` : '/chapters', writeOptions(id ? 'PUT' : 'POST', id ? { name } : { name, parentId }));
     saved = true;
     $('folder-dialog').close(); state.detailRead++; state.folder = chapter.id;
     expandFolderAncestors(parentId);
     const refreshed = await reloadAll();
-    message(refreshed ? '文件夹已创建。' : '文件夹已创建，目录暂时读取失败。重新读取即可，无需再次创建。', !refreshed);
+    message(refreshed ? `文件夹已${action}。` : `文件夹已${action}，目录暂时读取失败。重新读取即可。`, !refreshed);
   } catch (error) {
-    $('folder-message').textContent = saved ? '文件夹已创建，请重新读取目录。' : `${error.message || '创建结果无法确认。'} 请先重新读取目录核对，再决定是否重试。`;
+    $('folder-message').textContent = saved ? `文件夹已${action}，请重新读取目录。` : `${error.message || `${action}结果无法确认。`} 请先重新读取目录核对，再决定是否重试。`;
   } finally { setBusy(false); }
 }
+async function deleteFolder(id = state.folder) {
+  const folder = state.chapters.find(item => item.id === id);
+  if (!folder || state.busy) return;
+  if (state.cards.some(card => card.chapterId === folder.id) || state.chapters.some(item => item.parentId === folder.id)) {
+    message('此文件夹包含笔记或子文件夹，不能删除。请先移动其中的内容。', true); return;
+  }
+  if (!window.confirm(`删除空文件夹「${folder.name}」？\n\n仅移除这个空文件夹及其画布位置。此操作无法撤销。`)) return;
+  setBusy(true);
+  try {
+    const response = await request(`/chapters/${folder.id}`, { method: 'DELETE' });
+    if (response.status === 409) throw new Error('此文件夹包含笔记或子文件夹，不能删除。请重新读取后核对。');
+    if (response.status !== 204 && response.status !== 404) throw new Error(reason(response));
+    state.collapsed.delete(folder.id);
+    if (state.folder === folder.id) { state.detailRead++; state.folder = folder.parentId ?? 'all'; }
+    const refreshed = await reloadAll();
+    message(refreshed ? '空文件夹已删除。' : '文件夹已删除，目录暂时读取失败，请重新读取。', !refreshed);
+  } catch (error) { message(`${error.message || '删除结果无法确认。'} 请重新读取后核对。`, true); }
+  finally { setBusy(false); }
+}
 function startDrag(event, type, id) {
+  closeContextMenu();
   if (state.busy || !event.dataTransfer) { event.preventDefault(); return; }
   state.drag = { type, id };
   event.dataTransfer.setData('application/x-zhiyue-item', JSON.stringify(state.drag));
@@ -534,8 +689,8 @@ async function dropOnFolder(event, target, row) {
   }
 }
 async function moveNote(id, chapterId) {
-  if (state.busy) return;
-  if (state.cards.find(card => card.id === id)?.chapterId === chapterId) return;
+  if (state.busy) return false;
+  if (state.cards.find(card => card.id === id)?.chapterId === chapterId) return true;
   setBusy(true);
   try {
     const response = await request(`/cards/${id}/chapter`, writeOptions('PUT', { chapterId }));
@@ -543,7 +698,8 @@ async function moveNote(id, chapterId) {
     if (chapterId) state.collapsed.delete(chapterId);
     const refreshed = await reloadAll();
     message(refreshed ? `笔记已移至 ${folderPath(chapterId)}。` : '笔记归属已保存，目录暂时读取失败，请重新读取。', !refreshed);
-  } catch (error) { message(`${error.message || '移动结果未能确认。'} 请重新读取后核对。`, true); }
+    return true;
+  } catch (error) { message(`${error.message || '移动结果未能确认。'} 请重新读取后核对。`, true); return false; }
   finally { setBusy(false); }
 }
 async function moveFolder(id, parentId, beforeId) {
@@ -564,8 +720,8 @@ async function moveFolder(id, parentId, beforeId) {
   } catch (error) { message(`${error.message || '文件夹移动结果未能确认。'} 请重新读取后核对。`, true); }
   finally { setBusy(false); }
 }
-async function nudgeFolder(direction) {
-  const selected = state.chapters.find(chapter => chapter.id === state.folder);
+async function nudgeFolder(direction, id = state.folder) {
+  const selected = state.chapters.find(chapter => chapter.id === id);
   if (!selected || state.busy) return;
   const family = siblings(selected.parentId);
   const index = family.findIndex(chapter => chapter.id === selected.id);
@@ -573,6 +729,7 @@ async function nudgeFolder(direction) {
   if (direction > 0 && index < family.length - 1) await moveFolder(selected.id, selected.parentId ?? null, family[index + 2]?.id ?? null);
 }
 function setView(view) {
+  closeContextMenu();
   state.view = view;
   for (const name of ['files', 'graph', 'review']) {
     $(`${name}-view`).hidden = view !== name;
@@ -583,15 +740,151 @@ function setView(view) {
   if (view === 'review') renderReview();
 }
 async function openSettings() {
+  closeContextMenu();
   $('settings-dialog').showModal(); $('data-directory').textContent = '正在读取…';
   try { const info = await jsonRequest('/workspace-info'); $('data-directory').textContent = info.dataDirectory || '数据位置暂时无法读取'; }
   catch (error) { $('data-directory').textContent = error.message || '数据位置暂时无法读取'; }
 }
 
+function closeContextMenu(restoreFocus = false) {
+  contextMenu.hidden = true;
+  if (contextTrigger) {
+    contextTrigger.classList.remove('context-target');
+    if (restoreFocus && contextTrigger.isConnected) contextTrigger.focus({ preventScroll: true });
+  }
+  contextTrigger = null;
+}
+function showContextMenu(event, keyboard = false) {
+  if (state.view !== 'files' || !state.loaded || state.busy || state.drag || document.querySelector('dialog[open]')) return;
+  const target = event.target;
+  if (!(target instanceof Element) || target.closest('input,textarea,select,[contenteditable],form')) return;
+  const noteButton = target.closest('.note-button, .tree-note-button');
+  const folderRow = target.closest('.folder-row');
+  const shortcut = target.closest('#all-notes,#unfiled-notes,#root-drop');
+  const blankSidebar = target.closest('.sidebar') && !target.closest('button');
+  const blankLibrary = target.closest('.note-library') && !target.closest('button,summary');
+  if (!noteButton && !folderRow && !shortcut && !blankSidebar && !blankLibrary) return;
+  const items = [];
+  let title;
+  let trigger;
+  const add = (label, action, { disabled = false, danger = false } = {}) => items.push({ label, action, disabled, danger });
+  if (noteButton) {
+    const id = Number(noteButton.dataset.id);
+    const card = state.cards.find(item => item.id === id);
+    if (!card) return;
+    title = card.question; trigger = noteButton;
+    add('打开笔记', () => noteButton.matches('.tree-note-button') ? openNoteInFolder(id) : selectNote(id));
+    add('编辑笔记', () => editNote(id));
+    add('编辑属性', () => editNote(id, { properties: true }));
+    add('移动到…', () => openMoveDialog(id));
+    add('删除笔记', () => deleteNote(id), { danger: true });
+  } else if (folderRow) {
+    const id = Number(folderRow.dataset.id);
+    const folder = state.chapters.find(item => item.id === id);
+    if (!folder) return;
+    title = folder.name; trigger = folderRow.querySelector('.folder-open');
+    const family = siblings(folder.parentId);
+    const index = family.findIndex(item => item.id === id);
+    add('在此新建笔记', () => openEditor(null, { folderId: id }));
+    add('新建子文件夹', () => openFolderDialog(null, id));
+    add('重命名', () => openFolderDialog(folder));
+    add('上移', () => nudgeFolder(-1, id), { disabled: index <= 0 });
+    add('下移', () => nudgeFolder(1, id), { disabled: index >= family.length - 1 });
+    if (folder.parentId != null) add('移至顶层', () => moveFolder(id, null, null));
+    add('删除空文件夹', () => deleteFolder(id), { danger: true });
+  } else {
+    const parentId = blankLibrary ? currentParent() : null;
+    title = blankLibrary ? $('list-heading').textContent : shortcut?.id === 'unfiled-notes' ? '未归类' : '知识库顶层';
+    trigger = shortcut || (blankLibrary ? $('note-list') : $('folder-tree'));
+    add('新建笔记', () => openEditor(null, { folderId: parentId }));
+    if (shortcut?.id !== 'unfiled-notes') add('新建文件夹', () => openFolderDialog(null, parentId));
+    add('重新读取', () => reloadAll());
+  }
+  event.preventDefault();
+  closeContextMenu();
+  contextTrigger = trigger;
+  trigger.classList.add('context-target');
+  contextMenu.replaceChildren(node('div', 'context-menu-heading', title));
+  contextMenu.setAttribute('aria-label', `${title}的操作`);
+  for (const item of items) {
+    const button = node('button', `context-menu-action${item.danger ? ' danger' : ''}`, item.label);
+    button.type = 'button'; button.disabled = item.disabled;
+    button.setAttribute('role', 'menuitem');
+    button.addEventListener('click', () => {
+      if (state.busy) return;
+      closeContextMenu(true);
+      item.action();
+    });
+    contextMenu.append(button);
+  }
+  contextMenu.hidden = false;
+  const anchor = trigger.getBoundingClientRect();
+  const bounds = contextMenu.getBoundingClientRect();
+  const x = keyboard ? anchor.left + 12 : event.clientX;
+  const y = keyboard ? anchor.bottom : event.clientY;
+  contextMenu.style.left = `${Math.max(8, Math.min(x, innerWidth - bounds.width - 8))}px`;
+  contextMenu.style.top = `${Math.max(8, Math.min(y, innerHeight - bounds.height - 8))}px`;
+  contextMenu.querySelector('button:not(:disabled)')?.focus({ preventScroll: true });
+}
+function openMoveDialog(id) {
+  const card = state.cards.find(item => item.id === id);
+  if (!card || state.busy) return;
+  $('move-dialog').dataset.id = String(id);
+  $('move-note-name').textContent = card.question;
+  $('move-current').textContent = `当前位置：${folderPath(card.chapterId)}`;
+  $('move-message').textContent = '';
+  $('move-destination').replaceChildren(new Option('未归类', ''));
+  const folders = [...state.chapters].sort((a, b) => folderPath(a.id).localeCompare(folderPath(b.id), 'zh-CN'));
+  for (const folder of folders) $('move-destination').add(new Option(folderPath(folder.id), String(folder.id)));
+  $('move-destination').value = card.chapterId == null ? '' : String(card.chapterId);
+  $('move-dialog').showModal(); $('move-destination').focus();
+}
+function closeMoveDialog() { if (!state.busy) $('move-dialog').close(); }
+async function submitMove(event) {
+  event.preventDefault();
+  if (state.busy) return;
+  const id = Number($('move-dialog').dataset.id);
+  const destination = $('move-destination').value ? Number($('move-destination').value) : null;
+  $('move-message').textContent = '正在移动…';
+  for (const name of ['move-destination', 'confirm-move', 'cancel-move', 'close-move']) $(name).disabled = true;
+  try {
+    if (await moveNote(id, destination)) $('move-dialog').close();
+    else $('move-message').textContent = $('workspace-message').textContent;
+  } finally {
+    for (const name of ['move-destination', 'confirm-move', 'cancel-move', 'close-move']) $(name).disabled = false;
+  }
+}
+contextMenu.addEventListener('keydown', event => {
+  if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeContextMenu(true); }
+  else if (event.key === 'Tab') closeContextMenu(true);
+  else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+    event.preventDefault();
+    const buttons = [...contextMenu.querySelectorAll('button:not(:disabled)')];
+    const index = buttons.indexOf(document.activeElement);
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : (index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
+    buttons[next]?.focus({ preventScroll: true });
+  }
+});
+document.addEventListener('contextmenu', event => {
+  if (contextMenu.contains(event.target)) { event.preventDefault(); return; }
+  closeContextMenu(); showContextMenu(event);
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'ContextMenu' || event.key === 'F10' && event.shiftKey) showContextMenu(event, true);
+});
+document.addEventListener('pointerdown', event => { if (!contextMenu.contains(event.target)) closeContextMenu(); }, true);
+document.addEventListener('scroll', event => { if (!contextMenu.contains(event.target)) closeContextMenu(); }, true);
+window.addEventListener('resize', () => closeContextMenu());
+window.addEventListener('blur', () => closeContextMenu());
+$('move-form').addEventListener('submit', submitMove);
+$('cancel-move').addEventListener('click', closeMoveDialog);
+$('close-move').addEventListener('click', closeMoveDialog);
+$('move-dialog').addEventListener('cancel', event => { event.preventDefault(); closeMoveDialog(); });
+
 $('new-note').addEventListener('click', () => openEditor());
 $('empty-create').addEventListener('click', () => openEditor());
 $('edit-note').addEventListener('click', () => { if (state.note) openEditor(state.note); });
-$('delete-note').addEventListener('click', deleteNote);
+$('delete-note').addEventListener('click', () => deleteNote());
 $('close-editor').addEventListener('click', () => closeEditor());
 $('editor-dialog').addEventListener('cancel', event => { event.preventDefault(); closeEditor(); });
 $('note-form').addEventListener('submit', saveNote);
@@ -601,7 +894,12 @@ $('remove-cover').addEventListener('click', removeCover);
 $('reload-button').addEventListener('click', () => reloadAll());
 $('all-notes').addEventListener('click', () => chooseFolder('all'));
 $('unfiled-notes').addEventListener('click', () => chooseFolder(null));
-$('new-folder').addEventListener('click', openFolderDialog);
+$('new-folder').addEventListener('click', () => openFolderDialog());
+$('rename-folder').addEventListener('click', () => {
+  const folder = state.chapters.find(item => item.id === state.folder);
+  if (folder) openFolderDialog(folder);
+});
+$('delete-folder').addEventListener('click', () => deleteFolder());
 $('folder-form').addEventListener('submit', saveFolder);
 $('close-folder').addEventListener('click', closeFolderDialog);
 $('cancel-folder').addEventListener('click', closeFolderDialog);
@@ -638,6 +936,20 @@ $('review-back-filters').addEventListener('click', () => setView('files'));
 $('back-to-list').addEventListener('click', () => $('files-view').classList.remove('reading'));
 $('settings-button').addEventListener('click', openSettings);
 $('close-settings').addEventListener('click', () => $('settings-dialog').close());
+document.addEventListener('keydown', event => {
+  if (event.isComposing || event.keyCode === 229 || !event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return;
+  const key = event.key.toLowerCase();
+  if (key === 's') {
+    event.preventDefault();
+    if ($('editor-dialog').open && !event.repeat && !state.busy && $('note-form').reportValidity()) saveNote(event, { keepOpen: true });
+  } else if (key === 'f' && !document.querySelector('dialog[open]')) {
+    event.preventDefault();
+    if (state.busy) return;
+    setView('files'); $('files-view').classList.remove('reading');
+    $('search-input').focus(); $('search-input').select();
+  }
+});
+
 document.querySelector('.brand').addEventListener('click', event => { event.preventDefault(); chooseFolder('all'); });
 document.addEventListener('dragend', endDrag);
 for (const id of ['root-drop', 'unfiled-notes']) {
@@ -658,4 +970,8 @@ window.addEventListener('beforeunload', event => {
 });
 function hasUnsavedChanges() { return state.busy || editorDirty() || folderDirty() || Boolean(graph.hasUnsavedChanges?.()); }
 window.workspace = { reload: reloadAll, selectNote, openEditor, chooseFolder, setView, hasUnsavedChanges };
+const sidebarNav = document.querySelector('.sidebar-nav');
+new ResizeObserver(() => {
+  document.querySelector('.sidebar').style.setProperty('--sidebar-nav-height', `${sidebarNav.getBoundingClientRect().height}px`);
+}).observe(sidebarNav);
 reloadAll();

@@ -1,4 +1,4 @@
-using System;
+    using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Drawing;
@@ -31,11 +31,64 @@ class StorageTests
             return "data:image/" + (format.Guid == ImageFormat.Png.Guid ? "png" : "jpeg") + ";base64," + Convert.ToBase64String(stream.ToArray());
         }
     }
+    static void FolderManagementTests(string root)
+    {
+        var s = new FileStore(root);
+        string file = Path.Combine(root, "workspace.json");
+        long first = Folder(s, "First"), empty = Folder(s, "Empty"), parent = Folder(s, "Parent"), child = Folder(s, "Rename-me", parent);
+        long one = Note(s, "One"), two = Note(s, "Two");
+        Send(s, "PUT", "/cards/" + one + "/chapter", "{\"chapterId\":" + child + "}", 200);
+        Send(s, "POST", "/cards/" + one + "/reviews", "{\"remembered\":true}", 201);
+        Send(s, "PUT", "/cards/" + one + "/relations/" + two, null, 204);
+        Send(s, "PUT", "/workspace-layout", "{\"nodes\":[{\"kind\":\"folder\",\"itemId\":" + empty + ",\"x\":10,\"y\":20},{\"kind\":\"folder\",\"itemId\":" + child + ",\"x\":30,\"y\":40},{\"kind\":\"note\",\"itemId\":" + one + ",\"x\":50,\"y\":60}]}", 204);
+        string before = File.ReadAllText(file);
+        string renamed = Send(s, "PUT", "/chapters/" + child, "{\"name\":\"Renamed\"}", 200);
+        Check(Id(renamed) == child, "Rename preserves folder ID");
+        Check(before.Replace("\"name\":\"Rename-me\"", "\"name\":\"Renamed\"") == File.ReadAllText(file), "Rename changes only the name, preserving parent, order, notes and other data");
+        s = new FileStore(root);
+        Check(Send(s, "GET", "/chapters/all", null, 200).Contains("Renamed"), "Renamed folder survives reopen");
+        Send(s, "PUT", "/chapters/" + child, Json.Serialize(new { name = new string('x', 100) }), 200);
+        Send(s, "PUT", "/chapters/" + child, "{\"name\":\"Renamed\"}", 200);
+        before = File.ReadAllText(file);
+        foreach (string invalid in new[] { "{}", "{\"name\":null}", "{\"name\":123}", "{\"name\":\" \"}", Json.Serialize(new { name = new string('x', 101) }) })
+            Send(s, "PUT", "/chapters/" + child, invalid, 400);
+        Send(s, "PUT", "/chapters/999999", "{\"name\":\"Missing\"}", 404);
+        Send(s, "DELETE", "/chapters/999999", null, 404);
+        Send(s, "DELETE", "/chapters/" + child, null, 409);
+        Send(s, "DELETE", "/chapters/" + parent, null, 409);
+        Check(before == File.ReadAllText(file), "Invalid rename and nonempty/missing delete leave the entire saved workspace unchanged");
+        string folders = Send(s, "GET", "/chapters/all", null, 200), layout = Send(s, "GET", "/workspace-layout", null, 200);
+        using (var locked = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read)) {
+            Send(s, "PUT", "/chapters/" + child, "{\"name\":\"Must not commit\"}", 500);
+            Send(s, "DELETE", "/chapters/" + empty, null, 500);
+            Check(folders == Send(s, "GET", "/chapters/all", null, 200), "Failed rename/delete preserve in-memory folder names and ordering");
+            Check(layout == Send(s, "GET", "/workspace-layout", null, 200), "Failed folder delete preserves in-memory layout");
+            Check(before == File.ReadAllText(file), "Failed folder writes preserve the entire saved workspace");
+        }
+        s = new FileStore(root);
+        Check(folders == Send(s, "GET", "/chapters/all", null, 200), "Failed folder writes stay unchanged after reopen");
+        Send(s, "DELETE", "/chapters/" + empty, null, 204);
+        var savedBefore = Json.Deserialize<FileStore.Workspace>(before);
+        var savedAfter = Json.Deserialize<FileStore.Workspace>(File.ReadAllText(file));
+        Check(savedAfter.folders.All(f => f.id != empty), "Empty folder is deleted");
+        Check(savedAfter.folders.Single(f => f.id == first).position == 1 && savedAfter.folders.Single(f => f.id == parent).position == 2, "Delete compacts sibling ordering without changing relative order");
+        Check(Json.Serialize(savedBefore.folders.Single(f => f.id == child)) == Json.Serialize(savedAfter.folders.Single(f => f.id == child)), "Delete preserves other hierarchy levels");
+        Check(savedAfter.layout.All(p => p.kind != "folder" || p.itemId != empty), "Delete removes the empty folder's graph position");
+        Check(Json.Serialize(savedBefore.layout.Where(p => p.kind != "folder" || p.itemId != empty)) == Json.Serialize(savedAfter.layout), "Delete preserves all other graph positions");
+        Check(Json.Serialize(savedBefore.notes) == Json.Serialize(savedAfter.notes), "Folder delete preserves notes and membership");
+        Check(Json.Serialize(savedBefore.reviews) == Json.Serialize(savedAfter.reviews) && Json.Serialize(savedBefore.relations) == Json.Serialize(savedAfter.relations), "Folder delete preserves reviews and relations");
+        Check(Json.Serialize(savedBefore.nextIds) == Json.Serialize(savedAfter.nextIds), "Folder delete does not reuse IDs");
+        folders = Send(s, "GET", "/chapters/all", null, 200); layout = Send(s, "GET", "/workspace-layout", null, 200);
+        s = new FileStore(root);
+        Check(folders == Send(s, "GET", "/chapters/all", null, 200) && layout == Send(s, "GET", "/workspace-layout", null, 200), "Folder deletion, ordering and layout survive reopen");
+        Send(s, "DELETE", "/chapters/" + empty, null, 404);
+    }
     static void Main()
     {
         string root = Path.Combine(Path.GetTempPath(), "study-review-storage-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try {
+            FolderManagementTests(Path.Combine(root, "folder-management"));
             var s = new FileStore(root);
             Check(Send(s, "GET", "/cards", null, 200) == "[]", "Initial notes must be empty");
             long one = Note(s, "One"), two = Note(s, "Two");

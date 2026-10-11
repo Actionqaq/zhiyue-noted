@@ -23,15 +23,17 @@
   </header>
 
   <main class="app-shell">
-    <aside class="sidebar" aria-label="文件夹">
+    <aside class="sidebar" aria-label="文件夹与笔记">
+      <div class="sidebar-nav">
       <div class="sidebar-heading"><span class="eyebrow">我的知识库</span><button id="new-folder" class="icon-button" type="button" title="在当前文件夹中新建文件夹" aria-label="新建文件夹">＋</button></div>
       <button id="all-notes" class="folder-shortcut selected" type="button"><span aria-hidden="true">▤</span> 全部笔记 <span id="total-count" class="item-count">0</span></button>
       <button id="unfiled-notes" class="folder-shortcut" type="button"><span aria-hidden="true">◇</span> 未归类 <span id="unfiled-count" class="item-count">0</span></button>
-      <div class="folder-section-heading"><span>文件夹</span><button id="reload-button" class="icon-button" type="button" title="重新读取" aria-label="重新读取">↻</button></div>
+      <div class="folder-section-heading"><span>目录</span><button id="reload-button" class="icon-button" type="button" title="重新读取" aria-label="重新读取">↻</button></div>
       <div id="root-drop" class="root-drop" tabindex="0">拖入此处，移至顶层</div>
-      <ul id="folder-tree" class="folder-tree" aria-label="文件夹目录"></ul>
-      <p id="folder-empty" class="sidebar-empty">从一个文件夹开始，<br>慢慢搭建你的知识结构。</p>
-      <div id="folder-tools" class="folder-tools" hidden><span id="selected-folder-label"></span><div><button id="folder-up" class="quiet-button" type="button">↑ 上移</button><button id="folder-down" class="quiet-button" type="button">↓ 下移</button></div></div>
+      </div>
+      <ul id="folder-tree" class="folder-tree" aria-label="文件夹与笔记目录" tabindex="-1"></ul>
+      <p id="folder-empty" class="sidebar-empty">从一篇笔记或一个文件夹开始，<br>慢慢搭建你的知识结构。</p>
+      <div id="folder-tools" class="folder-tools" hidden><span id="selected-folder-label"></span><div><button id="folder-up" class="quiet-button" type="button">↑ 上移</button><button id="folder-down" class="quiet-button" type="button">↓ 下移</button></div><div><button id="rename-folder" class="quiet-button" type="button">重命名</button><button id="delete-folder" class="quiet-button danger" type="button" title="仅删除没有笔记和子文件夹的空目录">删除空目录</button></div></div>
       <p class="sidebar-footnote">拖动笔记归档<br>拖动文件夹调整层级或顺序</p>
     </aside>
 
@@ -40,8 +42,8 @@
         <div class="library-heading"><h1 id="list-heading">全部笔记</h1><span id="list-count" class="item-count">0 篇</span></div>
         <form id="filter-form" class="search-form"><label class="search-label"><span class="sr-only">搜索标题或正文</span><span aria-hidden="true">⌕</span><input id="search-input" type="search" placeholder="搜索标题或正文" autocomplete="off"></label><details class="filter-options"><summary>分类筛选 <span id="filter-active"></span></summary><label class="sr-only" for="category-filter">分类</label><select id="category-filter"><option value="">全部分类</option></select><button id="clear-filters" class="quiet-button" type="button">清除筛选</button></details></form>
         <p class="list-context" id="list-context">所有值得留下的想法。</p>
-        <ul id="note-list" class="note-list"></ul>
-        <div id="list-empty" class="list-empty" hidden><span aria-hidden="true">✧</span><p>这里还没有笔记</p><small id="empty-hint">点击“新建笔记”，写下第一个想法。</small></div>
+        <ul id="note-list" class="note-list" tabindex="-1" aria-label="笔记列表"></ul>
+        <div id="list-empty" class="list-empty" hidden><span aria-hidden="true">✧</span><p id="empty-title">这里还没有笔记</p><small id="empty-hint">点击“新建笔记”，写下第一个想法。</small></div>
       </section>
 
       <section class="reading-pane" aria-label="笔记正文">
@@ -88,6 +90,15 @@
 
   <dialog id="folder-dialog" class="small-dialog" aria-labelledby="folder-heading"><form id="folder-form"><div class="dialog-heading"><h2 id="folder-heading">新建文件夹</h2><button id="close-folder" class="icon-button" type="button" aria-label="取消新建文件夹">×</button></div><p id="folder-location" class="muted"></p><label class="sr-only" for="folder-name">文件夹名称</label><input id="folder-name" maxlength="100" placeholder="文件夹名称" required autocomplete="off"><p id="folder-message" class="form-message" role="status"></p><div class="dialog-actions"><button id="cancel-folder" class="quiet-button" type="button">取消</button><button id="save-folder" class="primary-button" type="submit">创建文件夹</button></div></form></dialog>
   <dialog id="settings-dialog" class="small-dialog" aria-labelledby="settings-heading"><div class="dialog-heading"><h2 id="settings-heading">你的本地知识库</h2><button id="close-settings" class="icon-button" type="button" aria-label="关闭存储信息">×</button></div><p class="muted">笔记、关系和封面保存在这台电脑上。</p><p class="eyebrow">数据所在位置</p><p id="data-directory" class="data-directory">正在读取…</p><p class="muted">从窗口顶部“文件 → 备份知识库”保存一份备份。也可以退出应用后，复制整个数据文件夹。</p></dialog>
+  <dialog id="move-dialog" class="small-dialog" aria-labelledby="move-heading">
+    <form id="move-form">
+      <div class="dialog-heading"><h2 id="move-heading">移动笔记</h2><button id="close-move" class="icon-button" type="button" aria-label="取消移动">×</button></div>
+      <p id="move-note-name" class="move-note-name"></p><p id="move-current" class="muted"></p>
+      <label class="setting-field" for="move-destination">目标文件夹<select id="move-destination"></select></label>
+      <p id="move-message" class="form-message" role="status" aria-live="polite"></p>
+      <div class="dialog-actions"><button id="cancel-move" class="quiet-button" type="button">取消</button><button id="confirm-move" class="primary-button" type="submit">移动</button></div>
+    </form>
+  </dialog>
   <script type="module" src="workspace.js"></script>
 </body>
 </html>

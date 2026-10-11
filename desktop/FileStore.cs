@@ -111,6 +111,20 @@ namespace StudyReviewDesktop
                 var folder = new Folder { id = Allocate(ref next.nextIds.folder), name = name, parentId = parent, position = position };
                 next.folders.Add(folder); changed = true; return Reply(201, folder);
             }
+            if (parts.Length == 2 && parts[0] == "chapters" && (method == "PUT" || method == "DELETE")) {
+                Folder folder = FindFolder(next, RouteId(parts[1]));
+                if (method == "PUT") {
+                    folder.name = Text(Fields(body), "name", 100);
+                    changed = true; return Reply(200, folder);
+                }
+                if (next.notes.Any(n => n.chapterId == folder.id) || next.folders.Any(f => f.parentId == folder.id))
+                    Fail(409, "文件夹内还有笔记或子文件夹，请先移走内容再删除");
+                next.folders.Remove(folder);
+                next.layout.RemoveAll(p => p.kind == "folder" && p.itemId == folder.id);
+                var siblings = next.folders.Where(f => f.parentId == folder.parentId).OrderBy(f => f.position).ThenBy(f => f.id).ToList();
+                for (int i = 0; i < siblings.Count; i++) siblings[i].position = i + 1;
+                changed = true; return Reply(204);
+            }
             if (parts.Length == 3 && parts[0] == "chapters" && parts[2] == "placement" && method == "PUT") {
                 Folder moving = FindFolder(next, RouteId(parts[1]));
                 var input = Fields(body);
