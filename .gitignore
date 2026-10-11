@@ -1,0 +1,23 @@
+# Build output and downloadable packages
+**/bin/
+**/obj/
+desktop/dist/
+desktop/.test-output/
+output/
+
+# Local knowledge bases, profiles and credentials
+desktop/data/
+workspace.json
+workspace.json.*
+*.WebView2/
+.env
+.env.*
+
+# Editor and operating-system files
+.vs/
+.idea/
+.vscode/
+*.user
+*.suo
+Thumbs.db
+Desktop.ini

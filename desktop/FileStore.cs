@@ -1,0 +1,336 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Web.Script.Serialization;
+
+namespace StudyReviewDesktop
+{
+    public class ApiResponse { public int status; public object body; }
+
+    public class FileStore
+    {
+        const int CoverLimit = 5 * 1024 * 1024;
+        readonly object gate = new object();
+        readonly string directory;
+        readonly string dataFile;
+        readonly string assets;
+        readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 128 * 1024 * 1024, RecursionLimit = 100 };
+        Workspace state;
+
+        public FileStore(string directory)
+        {
+            this.directory = Path.GetFullPath(directory);
+            dataFile = Path.Combine(this.directory, "workspace.json");
+            assets = Path.Combine(this.directory, "assets");
+            if (File.Exists(dataFile)) {
+                try {
+                    state = json.Deserialize<Workspace>(File.ReadAllText(dataFile, Encoding.UTF8));
+                    ValidateLoaded(state);
+                } catch (Exception error) when (error is ArgumentException || error is InvalidOperationException || error is FormatException || error is OverflowException || error is InvalidDataException) {
+                    throw new InvalidDataException("知识库文件损坏或版本不受支持，已保留原文件。请从 workspace.json.bak 恢复备份。", error);
+                }
+            } else state = NewWorkspace();
+            Directory.CreateDirectory(this.directory);
+            Directory.CreateDirectory(assets);
+        }
+
+        public ApiResponse Handle(string method, string path, object body)
+        {
+            lock (gate) {
+                var createdAssets = new List<string>();
+                try {
+                    if (string.IsNullOrEmpty(path) || !path.StartsWith("/", StringComparison.Ordinal)) Fail(400, "命令路径无效");
+                    var next = json.Deserialize<Workspace>(json.Serialize(state));
+                    bool changed = false;
+                    ApiResponse result = Dispatch(next, method, path, body, ref changed, createdAssets);
+                    if (changed) {
+                        Persist(next);
+                        var previous = state;
+                        state = next;
+                        // The backup JSON still references the previous cover, so keep both generations.
+                        var keep = new HashSet<string>(next.covers.Concat(previous.covers).Select(c => c.file), StringComparer.OrdinalIgnoreCase);
+                        try {
+                            foreach (string file in Directory.GetFiles(assets)) {
+                                string name = Path.GetFileName(file);
+                                if (Regex.IsMatch(name, "^[a-f0-9]{32}\\.(png|jpg)$") && !keep.Contains(name)) TryDelete(file);
+                            }
+                        } catch (IOException) { } catch (UnauthorizedAccessException) { } catch (System.Security.SecurityException) { }
+                    }
+                    return new ApiResponse { status = result.status, body = result.body == null ? null : json.DeserializeObject(json.Serialize(result.body)) };
+                } catch (CommandError error) {
+                    foreach (string file in createdAssets) TryDelete(file);
+                    return Reply(error.Status, new { message = error.Message });
+                } catch (Exception error) when (error is IOException || error is UnauthorizedAccessException || error is System.Security.SecurityException) {
+                    foreach (string file in createdAssets) TryDelete(file);
+                    return Reply(500, new { message = "本地文件读写失败，未确认保存。" + error.Message });
+                }
+            }
+        }
+
+        ApiResponse Dispatch(Workspace next, string method, string path, object body, ref bool changed, List<string> createdAssets)
+        {
+            var uri = new Uri("http://workspace.local" + path);
+            string route = uri.AbsolutePath.TrimEnd('/');
+            var query = new System.Collections.Specialized.NameValueCollection();
+            foreach (string part in uri.Query.TrimStart('?').Split('&')) {
+                if (part.Length == 0) continue;
+                string[] pair = part.Split(new[] { '=' }, 2);
+                query[Uri.UnescapeDataString(pair[0].Replace("+", " "))] = pair.Length == 1 ? "" : Uri.UnescapeDataString(pair[1].Replace("+", " "));
+            }
+            string[] parts = route.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
+            if (route == "/workspace-info" && method == "GET") return Reply(200, new { dataDirectory = directory });
+            if (route == "/cards" && method == "GET") return Reply(200, next.notes.OrderBy(n => n.id).ToList());
+            if (route == "/cards" && method == "POST") {
+                var input = Fields(body); ValidateNote(input);
+                var note = new Note { id = Allocate(ref next.nextIds.note), question = (string)input["question"], answer = (string)input["answer"], category = (string)input["category"] };
+                next.notes.Add(note); changed = true; return Reply(201, note);
+            }
+            if ((route == "/cards/search" || route == "/cards/by-category") && method == "GET") {
+                string value = query[route.EndsWith("search", StringComparison.Ordinal) ? "keyword" : "category"];
+                if (string.IsNullOrWhiteSpace(value)) Fail(400, "请输入查询内容");
+                return Reply(200, next.notes.Where(n => route.EndsWith("search", StringComparison.Ordinal) ? n.question.IndexOf(value, StringComparison.Ordinal) >= 0 : n.category == value).OrderBy(n => n.id).ToList());
+            }
+            if (route == "/cards/by-chapter" && method == "GET") {
+                long? folder = string.IsNullOrEmpty(query["chapterId"]) ? (long?)null : RouteId(query["chapterId"]);
+                if (folder.HasValue) FindFolder(next, folder.Value);
+                return Reply(200, next.notes.Where(n => n.chapterId == folder).OrderBy(n => n.id).ToList());
+            }
+            if ((route == "/chapters" || route == "/chapters/all") && method == "GET")
+                return Reply(200, next.folders.Where(f => route.EndsWith("all", StringComparison.Ordinal) || f.parentId == null).OrderBy(f => f.position).ThenBy(f => f.id).ToList());
+            if (route == "/chapters" && method == "POST") {
+                var input = Fields(body); string name = Text(input, "name", 100);
+                long? parent = OptionalId(input, "parentId", false);
+                if (parent.HasValue) FindFolder(next, parent.Value);
+                int position = next.folders.Where(f => f.parentId == parent).Select(f => f.position).DefaultIfEmpty(0).Max() + 1;
+                var folder = new Folder { id = Allocate(ref next.nextIds.folder), name = name, parentId = parent, position = position };
+                next.folders.Add(folder); changed = true; return Reply(201, folder);
+            }
+            if (parts.Length == 3 && parts[0] == "chapters" && parts[2] == "placement" && method == "PUT") {
+                Folder moving = FindFolder(next, RouteId(parts[1]));
+                var input = Fields(body);
+                long? parent = OptionalId(input, "parentId", true), before = OptionalId(input, "beforeId", false);
+                if (parent.HasValue) FindFolder(next, parent.Value);
+                var visited = new HashSet<long>();
+                for (long? cursor = parent; cursor.HasValue; cursor = FindFolder(next, cursor.Value).parentId)
+                    if (cursor == moving.id || !visited.Add(cursor.Value)) Fail(409, "文件夹不能移动到自身或自己的子文件夹中");
+                if (before.HasValue) {
+                    Folder target = FindFolder(next, before.Value);
+                    if (target.id == moving.id || target.parentId != parent) Fail(400, "排序目标必须是同级的其他文件夹");
+                }
+                long? previous = moving.parentId;
+                var targetGroup = next.folders.Where(f => f.parentId == parent && f.id != moving.id).OrderBy(f => f.position).ThenBy(f => f.id).ToList();
+                int index = before.HasValue ? targetGroup.FindIndex(f => f.id == before.Value) : targetGroup.Count;
+                targetGroup.Insert(index, moving);
+                moving.parentId = parent;
+                for (int i = 0; i < targetGroup.Count; i++) targetGroup[i].position = i + 1;
+                if (previous != parent) {
+                    var old = next.folders.Where(f => f.parentId == previous).OrderBy(f => f.position).ThenBy(f => f.id).ToList();
+                    for (int i = 0; i < old.Count; i++) old[i].position = i + 1;
+                }
+                changed = true; return Reply(200, moving);
+            }
+            if (route == "/note-relations" && method == "GET") return Reply(200, next.relations.OrderBy(r => r.sourceId).ThenBy(r => r.targetId).ToList());
+            if (route == "/workspace-layout" && method == "GET") return Reply(200, next.layout.OrderBy(n => n.kind, StringComparer.Ordinal).ThenBy(n => n.itemId).ToList());
+            if (route == "/workspace-layout" && method == "PUT") {
+                var input = Fields(body);
+                if (!input.TryGetValue("nodes", out object raw) || !(raw is object[])) Fail(400, "nodes 必须是数组");
+                var nodes = new List<Position>(); var keys = new HashSet<string>();
+                foreach (object item in (object[])input["nodes"]) {
+                    var fields = Fields(item); string kind = Text(fields, "kind", 10);
+                    if (kind != "note" && kind != "folder") Fail(400, "节点类型无效");
+                    long id = RequiredId(fields, "itemId");
+                    if (!keys.Add(kind + ":" + id)) Fail(400, "同一批坐标不能重复节点");
+                    nodes.Add(new Position { kind = kind, itemId = id, x = Coordinate(fields, "x"), y = Coordinate(fields, "y") });
+                }
+                foreach (Position node in nodes) { if (node.kind == "note") FindNote(next, node.itemId); else FindFolder(next, node.itemId); }
+                foreach (Position node in nodes) { next.layout.RemoveAll(n => n.kind == node.kind && n.itemId == node.itemId); next.layout.Add(node); }
+                changed = nodes.Count > 0; return Reply(204);
+            }
+            if (parts.Length >= 2 && parts[0] == "cards") {
+                long id = RouteId(parts[1]);
+                Note note = FindNote(next, id);
+                if (parts.Length == 2) {
+                    if (method == "GET") return Reply(200, note);
+                    if (method == "PUT") {
+                        var input = Fields(body); ValidateNote(input);
+                        note.question = (string)input["question"]; note.answer = (string)input["answer"]; note.category = (string)input["category"];
+                        changed = true; return Reply(200, note);
+                    }
+                    if (method == "DELETE") {
+                        next.notes.Remove(note); next.reviews.RemoveAll(r => r.cardId == id);
+                        next.relations.RemoveAll(r => r.sourceId == id || r.targetId == id);
+                        next.layout.RemoveAll(p => p.kind == "note" && p.itemId == id); next.covers.RemoveAll(c => c.cardId == id);
+                        changed = true; return Reply(204);
+                    }
+                }
+                if (parts.Length == 3 && parts[2] == "chapter" && method == "PUT") {
+                    long? folder = OptionalId(Fields(body), "chapterId", true);
+                    if (folder.HasValue) FindFolder(next, folder.Value);
+                    note.chapterId = folder; changed = true; return Reply(200, note);
+                }
+                if (parts.Length == 3 && parts[2] == "reviews") {
+                    if (method == "GET") return Reply(200, next.reviews.Where(r => r.cardId == id).OrderByDescending(r => r.reviewedAt, StringComparer.Ordinal).ThenByDescending(r => r.id).ToList());
+                    if (method == "POST") {
+                        var input = Fields(body);
+                        if (!input.TryGetValue("remembered", out object value) || !(value is bool)) Fail(400, "remembered 必须是 true 或 false");
+                        var review = new Review { id = Allocate(ref next.nextIds.review), cardId = id, remembered = (bool)input["remembered"], reviewedAt = DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture) };
+                        next.reviews.Add(review); changed = true; return Reply(201, review);
+                    }
+                }
+                if (parts.Length == 4 && parts[2] == "relations" && (method == "PUT" || method == "DELETE")) {
+                    long target = RouteId(parts[3]);
+                    if (target == id) Fail(400, "笔记不能关联自身");
+                    FindNote(next, target);
+                    long sourceId = Math.Min(id, target), targetId = Math.Max(id, target);
+                    Relation existing = next.relations.Find(r => r.sourceId == sourceId && r.targetId == targetId);
+                    if (method == "PUT" && existing == null) { next.relations.Add(new Relation { sourceId = sourceId, targetId = targetId }); changed = true; }
+                    if (method == "DELETE" && existing != null) { next.relations.Remove(existing); changed = true; }
+                    return Reply(204);
+                }
+                if (parts.Length == 3 && parts[2] == "cover") {
+                    Cover existing = next.covers.Find(c => c.cardId == id);
+                    if (method == "GET") {
+                        if (existing == null) return Reply(204);
+                        return Reply(200, new { dataUrl = "data:" + existing.contentType + ";base64," + Convert.ToBase64String(File.ReadAllBytes(Path.Combine(assets, existing.file))) });
+                    }
+                    if (method == "DELETE") {
+                        if (existing != null) { next.covers.Remove(existing); changed = true; }
+                        return Reply(204);
+                    }
+                    if (method == "PUT") {
+                        var input = Fields(body);
+                        if (!input.TryGetValue("dataUrl", out object raw) || !(raw is string)) Fail(400, "请提供图片");
+                        byte[] bytes = DecodeCover((string)input["dataUrl"], out string contentType);
+                        string filename = Guid.NewGuid().ToString("N") + (contentType == "image/png" ? ".png" : ".jpg");
+                        string destination = Path.Combine(assets, filename);
+                        createdAssets.Add(destination); WriteFile(destination, bytes);
+                        next.covers.RemoveAll(c => c.cardId == id);
+                        next.covers.Add(new Cover { cardId = id, contentType = contentType, file = filename });
+                        changed = true; return Reply(204);
+                    }
+                }
+            }
+            return Reply(404, new { message = "找不到此操作" });
+        }
+
+        void Persist(Workspace next)
+        {
+            string temp = Path.Combine(directory, "workspace." + Guid.NewGuid().ToString("N") + ".tmp");
+            try {
+                WriteFile(temp, new UTF8Encoding(false).GetBytes(json.Serialize(next)));
+                if (File.Exists(dataFile)) File.Replace(temp, dataFile, dataFile + ".bak", true);
+                else File.Move(temp, dataFile);
+            } finally { TryDelete(temp); }
+        }
+
+        static void WriteFile(string filename, byte[] bytes)
+        {
+            using (var stream = new FileStream(filename, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+                stream.Write(bytes, 0, bytes.Length); stream.Flush(true);
+            }
+        }
+        static void TryDelete(string filename) { try { if (File.Exists(filename)) File.Delete(filename); } catch (IOException) { } catch (UnauthorizedAccessException) { } catch (System.Security.SecurityException) { } }
+        static ApiResponse Reply(int status, object body = null) => new ApiResponse { status = status, body = body };
+        static void Fail(int status, string message) { throw new CommandError(status, message); }
+        static long Allocate(ref long next) { if (next <= 0 || next >= long.MaxValue) Fail(409, "编号已超出支持范围"); return next++; }
+        static Dictionary<string, object> Fields(object body) { if (!(body is Dictionary<string, object>)) Fail(400, "需要 JSON 对象"); return (Dictionary<string, object>)body; }
+        static string Text(Dictionary<string, object> fields, string key, int max)
+        {
+            if (!fields.TryGetValue(key, out object raw) || !(raw is string text) || string.IsNullOrWhiteSpace(text) || text.Length > max) Fail(400, key + " 不能为空或超出长度限制");
+            return (string)fields[key];
+        }
+        static void ValidateNote(Dictionary<string, object> input)
+        {
+            Text(input, "question", 500); Text(input, "category", 100);
+            string answer = Text(input, "answer", 65535);
+            if (Encoding.UTF8.GetByteCount(answer) > 65535) Fail(400, "正文最多支持 65535 字节");
+        }
+        static long RouteId(string value) { if (!long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out long id) || id <= 0) Fail(400, "编号必须是正整数"); return id; }
+        static long? OptionalId(Dictionary<string, object> fields, string key, bool required)
+        {
+            if (!fields.TryGetValue(key, out object value)) { if (required) Fail(400, "缺少 " + key); return null; }
+            if (value == null) return null;
+            if (!(value is int) && !(value is long)) Fail(400, key + " 必须是整数或 null");
+            long id = Convert.ToInt64(value, CultureInfo.InvariantCulture);
+            if (id <= 0) Fail(400, key + " 必须是正整数");
+            return id;
+        }
+        static long RequiredId(Dictionary<string, object> fields, string key) { long? id = OptionalId(fields, key, true); if (!id.HasValue) Fail(400, key + " 不能为空"); return id.Value; }
+        static double Coordinate(Dictionary<string, object> fields, string key)
+        {
+            if (!fields.TryGetValue(key, out object value) || !(value is int || value is long || value is double || value is decimal)) Fail(400, "坐标必须是数字");
+            double number = Convert.ToDouble(value, CultureInfo.InvariantCulture);
+            if (double.IsNaN(number) || double.IsInfinity(number) || number < -100000 || number > 100000) Fail(400, "坐标超出范围");
+            return number;
+        }
+        static Note FindNote(Workspace data, long id) { Note note = data.notes.Find(n => n.id == id); if (note == null) Fail(404, "笔记不存在"); return note; }
+        static Folder FindFolder(Workspace data, long id) { Folder folder = data.folders.Find(f => f.id == id); if (folder == null) Fail(404, "文件夹不存在"); return folder; }
+
+        static byte[] DecodeCover(string dataUrl, out string contentType)
+        {
+            string png = "data:image/png;base64,", jpeg = "data:image/jpeg;base64,";
+            string prefix = dataUrl.StartsWith(png, StringComparison.Ordinal) ? png : dataUrl.StartsWith(jpeg, StringComparison.Ordinal) ? jpeg : null;
+            if (prefix == null) Fail(400, "封面仅支持 PNG 或 JPEG");
+            contentType = prefix == png ? "image/png" : "image/jpeg";
+            if (dataUrl.Length - prefix.Length > ((CoverLimit + 2L) / 3) * 4) Fail(413, "封面不能超过 5 MiB");
+            byte[] bytes;
+            try { bytes = Convert.FromBase64String(dataUrl.Substring(prefix.Length)); }
+            catch (FormatException) { Fail(400, "图片编码无效"); return null; }
+            if (bytes.Length > CoverLimit) Fail(413, "封面不能超过 5 MiB");
+            try {
+                using (var stream = new MemoryStream(bytes)) using (var image = Image.FromStream(stream, false, true)) {
+                    Guid expected = prefix == png ? ImageFormat.Png.Guid : ImageFormat.Jpeg.Guid;
+                    if (image.RawFormat.Guid != expected) Fail(400, "图片实际格式与声明不一致");
+                    if (image.Width <= 0 || image.Height <= 0 || image.Width > 8192 || image.Height > 8192 || (long)image.Width * image.Height > 16000000) Fail(400, "图片尺寸过大");
+                    using (var decoded = new Bitmap(image)) { decoded.GetPixel(0, 0); }
+                }
+            } catch (ArgumentException) { Fail(400, "无法解码图片"); }
+            catch (OutOfMemoryException) { Fail(400, "图片无效或尺寸过大"); }
+            return bytes;
+        }
+
+        static Workspace NewWorkspace() => new Workspace {
+            version = 1, notes = new List<Note>(), folders = new List<Folder>(), reviews = new List<Review>(),
+            relations = new List<Relation>(), layout = new List<Position>(), covers = new List<Cover>(), nextIds = new NextIds { note = 1, folder = 1, review = 1 }
+        };
+        static void ValidateLoaded(Workspace data)
+        {
+            Action<bool> need = condition => { if (!condition) throw new InvalidDataException("知识库结构或引用无效"); };
+            need(data != null && data.version == 1 && data.notes != null && data.folders != null && data.reviews != null && data.relations != null && data.layout != null && data.covers != null && data.nextIds != null);
+            need(data.notes.All(n => n != null && n.id > 0 && !string.IsNullOrWhiteSpace(n.question) && n.question.Length <= 500 && !string.IsNullOrWhiteSpace(n.answer) && Encoding.UTF8.GetByteCount(n.answer) <= 65535 && !string.IsNullOrWhiteSpace(n.category) && n.category.Length <= 100));
+            need(data.folders.All(f => f != null && f.id > 0 && !string.IsNullOrWhiteSpace(f.name) && f.name.Length <= 100 && f.position > 0));
+            need(data.reviews.All(r => r != null && r.id > 0 && DateTime.TryParseExact(r.reviewedAt, "yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out _)));
+            var notes = new HashSet<long>(data.notes.Select(n => n.id)); var folders = new HashSet<long>(data.folders.Select(f => f.id));
+            need(notes.Count == data.notes.Count && folders.Count == data.folders.Count && data.reviews.Select(r => r.id).Distinct().Count() == data.reviews.Count);
+            need(data.nextIds.note > notes.DefaultIfEmpty(0).Max() && data.nextIds.folder > folders.DefaultIfEmpty(0).Max() && data.nextIds.review > data.reviews.Select(r => r.id).DefaultIfEmpty(0).Max());
+            need(data.notes.All(n => !n.chapterId.HasValue || folders.Contains(n.chapterId.Value)) && data.reviews.All(r => notes.Contains(r.cardId)));
+            var byId = data.folders.ToDictionary(f => f.id);
+            foreach (Folder folder in data.folders) {
+                var visited = new HashSet<long>(); long? cursor = folder.id;
+                while (cursor.HasValue) { need(byId.ContainsKey(cursor.Value) && visited.Add(cursor.Value)); cursor = byId[cursor.Value].parentId; }
+            }
+            need(data.relations.All(r => r != null && r.sourceId < r.targetId && notes.Contains(r.sourceId) && notes.Contains(r.targetId)));
+            need(data.relations.Select(r => r.sourceId + ":" + r.targetId).Distinct().Count() == data.relations.Count);
+            need(data.layout.All(p => p != null && (p.kind == "note" ? notes.Contains(p.itemId) : p.kind == "folder" && folders.Contains(p.itemId)) && !double.IsNaN(p.x) && !double.IsNaN(p.y) && !double.IsInfinity(p.x) && !double.IsInfinity(p.y) && Math.Abs(p.x) <= 100000 && Math.Abs(p.y) <= 100000));
+            need(data.layout.Select(p => p.kind + ":" + p.itemId).Distinct().Count() == data.layout.Count);
+            need(data.covers.All(c => c != null && notes.Contains(c.cardId) && (c.contentType == "image/png" || c.contentType == "image/jpeg") && c.file != null && Regex.IsMatch(c.file, "^[a-f0-9]{32}\\.(png|jpg)$")));
+            need(data.covers.Select(c => c.cardId).Distinct().Count() == data.covers.Count);
+        }
+
+        class CommandError : Exception { public int Status; public CommandError(int status, string message) : base(message) { Status = status; } }
+        public class Workspace { public int version; public List<Note> notes; public List<Folder> folders; public List<Review> reviews; public List<Relation> relations; public List<Position> layout; public List<Cover> covers; public NextIds nextIds; }
+        public class NextIds { public long note; public long folder; public long review; }
+        public class Note { public long id; public string question; public string answer; public string category; public long? chapterId; }
+        public class Folder { public long id; public long? parentId; public string name; public int position; }
+        public class Review { public long id; public long cardId; public bool remembered; public string reviewedAt; }
+        public class Relation { public long sourceId; public long targetId; }
+        public class Position { public string kind; public long itemId; public double x; public double y; }
+        public class Cover { public long cardId; public string contentType; public string file; }
+    }
+}

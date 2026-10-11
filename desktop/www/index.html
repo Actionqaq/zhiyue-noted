@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>知页 · 学习复习助手</title>
+  <link rel="icon" href="data:,">
+  <script src="theme.js"></script>
+  <link rel="stylesheet" href="workspace.css">
+  <link rel="stylesheet" href="graph.css">
+</head>
+<body>
+  <header class="app-header">
+    <a class="brand" href="#" aria-label="知页首页"><span class="brand-symbol" aria-hidden="true">知</span><span>知页<small>留住思考，连起知识</small></span></a>
+    <nav class="view-tabs" aria-label="工作区视图">
+      <button id="files-tab" class="view-tab active" type="button" aria-pressed="true">笔记</button>
+      <button id="graph-tab" class="view-tab" type="button" aria-pressed="false">关系</button>
+      <button id="review-tab" class="view-tab" type="button" aria-pressed="false">复习</button>
+    </nav>
+    <div class="header-actions"><button id="theme-toggle" class="theme-toggle secondary-button" type="button" aria-label="切换到深色" title="切换到深色主题"><svg class="theme-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M20.8 13A9 9 0 0 1 11 3.2 9 9 0 1 0 20.8 13Z" /></svg><span class="theme-label">切换到深色</span></button><span id="theme-status" class="sr-only" role="status"></span><button id="settings-button" class="quiet-button" type="button" aria-label="存储信息">本地保存</button><button id="new-note" class="primary-button" type="button"><span aria-hidden="true">＋</span> 新建笔记</button></div>
+  </header>
+
+  <main class="app-shell">
+    <aside class="sidebar" aria-label="文件夹">
+      <div class="sidebar-heading"><span class="eyebrow">我的知识库</span><button id="new-folder" class="icon-button" type="button" title="在当前文件夹中新建文件夹" aria-label="新建文件夹">＋</button></div>
+      <button id="all-notes" class="folder-shortcut selected" type="button"><span aria-hidden="true">▤</span> 全部笔记 <span id="total-count" class="item-count">0</span></button>
+      <button id="unfiled-notes" class="folder-shortcut" type="button"><span aria-hidden="true">◇</span> 未归类 <span id="unfiled-count" class="item-count">0</span></button>
+      <div class="folder-section-heading"><span>文件夹</span><button id="reload-button" class="icon-button" type="button" title="重新读取" aria-label="重新读取">↻</button></div>
+      <div id="root-drop" class="root-drop" tabindex="0">拖入此处，移至顶层</div>
+      <ul id="folder-tree" class="folder-tree" aria-label="文件夹目录"></ul>
+      <p id="folder-empty" class="sidebar-empty">从一个文件夹开始，<br>慢慢搭建你的知识结构。</p>
+      <div id="folder-tools" class="folder-tools" hidden><span id="selected-folder-label"></span><div><button id="folder-up" class="quiet-button" type="button">↑ 上移</button><button id="folder-down" class="quiet-button" type="button">↓ 下移</button></div></div>
+      <p class="sidebar-footnote">拖动笔记归档<br>拖动文件夹调整层级或顺序</p>
+    </aside>
+
+    <section id="files-view" class="files-workspace">
+      <section class="note-library" aria-label="笔记列表">
+        <div class="library-heading"><h1 id="list-heading">全部笔记</h1><span id="list-count" class="item-count">0 篇</span></div>
+        <form id="filter-form" class="search-form"><label class="search-label"><span class="sr-only">搜索标题或正文</span><span aria-hidden="true">⌕</span><input id="search-input" type="search" placeholder="搜索标题或正文" autocomplete="off"></label><details class="filter-options"><summary>分类筛选 <span id="filter-active"></span></summary><label class="sr-only" for="category-filter">分类</label><select id="category-filter"><option value="">全部分类</option></select><button id="clear-filters" class="quiet-button" type="button">清除筛选</button></details></form>
+        <p class="list-context" id="list-context">所有值得留下的想法。</p>
+        <ul id="note-list" class="note-list"></ul>
+        <div id="list-empty" class="list-empty" hidden><span aria-hidden="true">✧</span><p>这里还没有笔记</p><small id="empty-hint">点击“新建笔记”，写下第一个想法。</small></div>
+      </section>
+
+      <section class="reading-pane" aria-label="笔记正文">
+        <div id="reading-empty" class="reading-empty"><span class="empty-mark" aria-hidden="true">知</span><h2>给思考一点空间</h2><p>选择一篇笔记，或从一个新想法开始。</p><button id="empty-create" class="text-button" type="button">写一篇新笔记 ↗</button></div>
+        <article id="note-detail" hidden>
+          <div class="reading-toolbar"><button id="back-to-list" class="quiet-button mobile-back" type="button">← 列表</button><div id="note-breadcrumb" class="breadcrumb"></div><div class="reading-actions"><button id="edit-note" class="quiet-button" type="button">编辑</button><button id="delete-note" class="quiet-button danger" type="button">删除</button></div></div>
+          <div class="document-content"><img id="note-cover" class="note-cover" alt="笔记封面" hidden><span id="note-category" class="document-category"></span><h1 id="note-title"></h1><div id="note-body" class="note-body"></div>
+            <p id="note-information" class="note-information muted"></p>
+          </div>
+        </article>
+      </section>
+    </section>
+    <section id="graph-view" class="graph-host" aria-label="知识关系" hidden></section>
+    <section id="review-view" class="review-workspace" aria-labelledby="review-heading" hidden>
+      <div class="review-document">
+        <header class="review-heading">
+          <span class="eyebrow">专注复习</span>
+          <h1 id="review-heading">给记忆一点空间</h1>
+          <p class="muted">先回想，再展开正文核对。范围沿用当前文件夹和列表筛选。</p>
+        </header>
+        <div class="review-scope-bar"><span id="review-scope" class="muted"></span><button id="review-back-filters" class="quiet-button" type="button">调整范围</button></div>
+        <div id="review-empty" class="review-empty" hidden><span class="empty-mark" aria-hidden="true">知</span><h2>这里还没有可复习的笔记</h2><p class="muted">调整文件夹或筛选条件，选一组想回顾的内容。</p></div>
+        <article id="review-content" class="review-session" hidden>
+          <div class="review-session-meta"><span id="review-category" class="document-category"></span><span id="review-progress" class="muted" role="status" aria-live="polite"></span></div>
+          <h2 id="review-question" class="review-question"></h2>
+          <button id="review-reveal" class="primary-button" type="button" aria-controls="review-answer" aria-expanded="false">展开正文</button>
+          <div id="review-answer" class="review-answer" role="region" aria-labelledby="review-question" hidden></div>
+          <footer class="review-navigation"><div class="review-step-buttons"><button id="review-previous" class="secondary-button" type="button">← 上一篇</button><button id="review-next" class="secondary-button" type="button">下一篇 →</button></div><button id="review-open" class="quiet-button" type="button">打开原笔记 ↗</button></footer>
+        </article>
+      </div>
+    </section>
+  </main>
+  <div id="workspace-message" class="workspace-message" role="status" aria-live="polite" hidden></div>
+
+  <dialog id="editor-dialog" class="editor-dialog" aria-labelledby="editor-heading">
+    <form id="note-form" class="note-form">
+      <header class="editor-toolbar"><div><span id="editor-heading" class="eyebrow">新建笔记</span><p id="editor-location" class="breadcrumb"></p></div><button id="close-editor" class="icon-button" type="button" aria-label="关闭编辑器">×</button></header>
+      <fieldset id="editor-fields" class="editor-fields"><label class="sr-only" for="title-input">笔记标题</label><textarea id="title-input" class="title-input" rows="1" maxlength="500" placeholder="为这个想法起个名字" required></textarea><label class="sr-only" for="body-input">笔记正文</label><textarea id="body-input" class="body-input" placeholder="从这里开始写。一个知识点、一段理解，或一个还没想明白的问题……" required></textarea>
+        <details id="editor-more" class="editor-more"><summary>更多设置 <span>分类、封面</span></summary><div class="more-grid"><label class="setting-field">分类<input id="category-input" maxlength="100" value="未分类" required></label><div class="setting-field"><span>封面图 <small>PNG / JPG，不超过 5 MB</small></span><div class="cover-actions"><label class="secondary-button file-button" for="cover-input">选择图片<input id="cover-input" type="file" accept="image/png,image/jpeg"></label><button id="remove-cover" class="quiet-button" type="button">移除封面</button></div></div></div><img id="editor-cover" class="editor-cover" alt="封面预览" hidden></details>
+      </fieldset>
+      <footer class="editor-footer"><p id="editor-message" role="status" aria-live="polite">内容保存在这台电脑上。</p><button id="save-note" class="primary-button" type="submit">保存笔记</button></footer>
+    </form>
+  </dialog>
+
+  <dialog id="folder-dialog" class="small-dialog" aria-labelledby="folder-heading"><form id="folder-form"><div class="dialog-heading"><h2 id="folder-heading">新建文件夹</h2><button id="close-folder" class="icon-button" type="button" aria-label="取消新建文件夹">×</button></div><p id="folder-location" class="muted"></p><label class="sr-only" for="folder-name">文件夹名称</label><input id="folder-name" maxlength="100" placeholder="文件夹名称" required autocomplete="off"><p id="folder-message" class="form-message" role="status"></p><div class="dialog-actions"><button id="cancel-folder" class="quiet-button" type="button">取消</button><button id="save-folder" class="primary-button" type="submit">创建文件夹</button></div></form></dialog>
+  <dialog id="settings-dialog" class="small-dialog" aria-labelledby="settings-heading"><div class="dialog-heading"><h2 id="settings-heading">你的本地知识库</h2><button id="close-settings" class="icon-button" type="button" aria-label="关闭存储信息">×</button></div><p class="muted">笔记、关系和封面保存在这台电脑上。</p><p class="eyebrow">数据所在位置</p><p id="data-directory" class="data-directory">正在读取…</p><p class="muted">从窗口顶部“文件 → 备份知识库”保存一份备份。也可以退出应用后，复制整个数据文件夹。</p></dialog>
+  <script type="module" src="workspace.js"></script>
+</body>
+</html>
