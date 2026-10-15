@@ -62,6 +62,7 @@ namespace StudyReviewDesktop
         private readonly FileStore store;
         private readonly WebView2 view = new WebView2();
         private readonly MenuStrip menu = new MenuStrip();
+        private readonly Icon applicationIcon;
         private readonly SemaphoreSlim writes = new SemaphoreSlim(1, 1);
         private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 24 * 1024 * 1024, RecursionLimit = 100 };
         private bool mayClose;
@@ -78,7 +79,8 @@ namespace StudyReviewDesktop
             MinimumSize = new Size(800, 580);
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Color.FromArgb(249, 249, 247);
-            Icon = SystemIcons.Application;
+            applicationIcon = LoadApplicationIcon();
+            Icon = applicationIcon;
             view.Dock = DockStyle.Fill;
             view.DefaultBackgroundColor = BackColor;
             Controls.Add(view);
@@ -107,7 +109,7 @@ namespace StudyReviewDesktop
                     acquired = true;
                     string dirty = await view.CoreWebView2.ExecuteScriptAsync("Boolean(window.workspace?.hasUnsavedChanges?.())");
                     if (dirty != "true" && dirty != "false") throw new InvalidOperationException("无法确认编辑内容是否已保存。");
-                    if (dirty == "true" && AppDialog.Show(this, "当前还有未保存的内容。关闭后，这些修改将被放弃。", "关闭未保存内容", darkTheme, true, "放弃并关闭") != DialogResult.OK) return;
+                    if (dirty == "true" && AppDialog.Show(this, "当前还有未正式保存的内容。已保留的文字草稿可在下次打开时恢复；尚未保留的输入和未保存的封面可能丢失。确定关闭吗？", "关闭未保存内容", darkTheme, true, "关闭") != DialogResult.OK) return;
                     mayClose = true;
                     Close();
                 }
@@ -123,6 +125,15 @@ namespace StudyReviewDesktop
                     if (!IsDisposed && !mayClose) { view.Enabled = true; menu.Enabled = true; }
                 }
             };
+        }
+
+        private static Icon LoadApplicationIcon()
+        {
+            using (var stream = typeof(WorkspaceWindow).Assembly.GetManifestResourceStream("StudyReviewDesktop.zhiyue.ico"))
+            {
+                if (stream == null) throw new InvalidOperationException("程序图标资源缺失。");
+                using (var resourceIcon = new Icon(stream)) return (Icon)resourceIcon.Clone();
+            }
         }
 
         private async Task Initialize()
@@ -308,7 +319,7 @@ namespace StudyReviewDesktop
                 try
                 {
                     Directory.CreateDirectory(target);
-                    foreach (string name in new[] { "workspace.json", "workspace.json.bak" })
+                    foreach (string name in new[] { "workspace.json", "workspace.json.bak", "editor-draft.json" })
                         if (File.Exists(Path.Combine(directory, name))) File.Copy(Path.Combine(directory, name), Path.Combine(target, name));
                     string assets = Path.Combine(directory, "assets");
                     if (Directory.Exists(assets))
@@ -327,6 +338,12 @@ namespace StudyReviewDesktop
         {
             view.Dispose();
             base.OnFormClosed(e);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            base.Dispose(disposing);
+            if (disposing) applicationIcon?.Dispose();
         }
     }
 }

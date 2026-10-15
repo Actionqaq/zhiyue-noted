@@ -6,14 +6,17 @@
   <meta name="color-scheme" content="light dark">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>知页 · 学习复习助手</title>
-  <link rel="icon" href="data:,">
+  <link rel="icon" type="image/png" href="zhiyue-icon.png">
   <script src="theme.js"></script>
   <link rel="stylesheet" href="workspace.css">
+  <link rel="stylesheet" href="editor-relations.css">
+  <link rel="stylesheet" href="folder-properties.css">
   <link rel="stylesheet" href="graph.css">
 </head>
 <body>
   <header class="app-header">
-    <a class="brand" href="#" aria-label="知页首页"><span class="brand-symbol" aria-hidden="true">知</span><span>知页<small>留住思考，连起知识</small></span></a>
+    <button id="toggle-sidebar" class="icon-button sidebar-switch" type="button" title="收起目录" aria-label="收起目录" aria-controls="app-sidebar" aria-expanded="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M5.5 8h1M5.5 12h1"/></svg></button>
+    <a class="brand" href="#" aria-label="知页首页"><img class="brand-symbol app-logo" src="zhiyue-icon.png" alt="" width="38" height="38"><span>知页<small>留住思考，连起知识</small></span></a>
     <nav class="view-tabs" aria-label="工作区视图">
       <button id="files-tab" class="view-tab active" type="button" aria-pressed="true">笔记</button>
       <button id="graph-tab" class="view-tab" type="button" aria-pressed="false">关系</button>
@@ -23,24 +26,33 @@
   </header>
 
   <main class="app-shell">
-    <aside class="sidebar" aria-label="文件夹与笔记">
+    <aside id="app-sidebar" class="sidebar" aria-label="文件夹与笔记">
       <div class="sidebar-nav">
       <div class="sidebar-heading"><span class="eyebrow">我的知识库</span><button id="new-folder" class="icon-button" type="button" title="在当前文件夹中新建文件夹" aria-label="新建文件夹">＋</button></div>
       <button id="all-notes" class="folder-shortcut selected" type="button"><span aria-hidden="true">▤</span> 全部笔记 <span id="total-count" class="item-count">0</span></button>
       <button id="unfiled-notes" class="folder-shortcut" type="button"><span aria-hidden="true">◇</span> 未归类 <span id="unfiled-count" class="item-count">0</span></button>
-      <div class="folder-section-heading"><span>目录</span><button id="reload-button" class="icon-button" type="button" title="重新读取" aria-label="重新读取">↻</button></div>
+      <div class="folder-section-heading"><span>目录</span><div class="directory-actions"><button id="toggle-note-list" class="icon-button list-toggle" type="button" title="收起笔记列表" aria-label="收起笔记列表" aria-controls="note-library" aria-expanded="true"><svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M8 3v14M11 7h4M11 10h4M11 13h4"/></svg></button><button id="reload-button" class="icon-button" type="button" title="重新读取" aria-label="重新读取">↻</button></div></div>
       <div id="root-drop" class="root-drop" tabindex="0">拖入此处，移至顶层</div>
       </div>
       <ul id="folder-tree" class="folder-tree" aria-label="文件夹与笔记目录" tabindex="-1"></ul>
       <p id="folder-empty" class="sidebar-empty">从一篇笔记或一个文件夹开始，<br>慢慢搭建你的知识结构。</p>
-      <div id="folder-tools" class="folder-tools" hidden><span id="selected-folder-label"></span><div><button id="folder-up" class="quiet-button" type="button">↑ 上移</button><button id="folder-down" class="quiet-button" type="button">↓ 下移</button></div><div><button id="rename-folder" class="quiet-button" type="button">重命名</button><button id="delete-folder" class="quiet-button danger" type="button" title="仅删除没有笔记和子文件夹的空目录">删除空目录</button></div></div>
+      <div id="folder-tools" class="folder-tools" hidden><span id="selected-folder-label"></span><div><button id="folder-up" class="quiet-button" type="button">↑ 上移</button><button id="folder-down" class="quiet-button" type="button">↓ 下移</button></div><div><button id="rename-folder" class="quiet-button" type="button">编辑属性</button><button id="delete-folder" class="quiet-button danger" type="button" title="仅删除没有笔记和子文件夹的空目录">删除空目录</button></div></div>
       <p class="sidebar-footnote">拖动笔记归档<br>拖动文件夹调整层级或顺序</p>
     </aside>
 
     <section id="files-view" class="files-workspace">
-      <section class="note-library" aria-label="笔记列表">
+      <section id="note-library" class="note-library" aria-label="笔记列表">
         <div class="library-heading"><h1 id="list-heading">全部笔记</h1><span id="list-count" class="item-count">0 篇</span></div>
-        <form id="filter-form" class="search-form"><label class="search-label"><span class="sr-only">搜索标题或正文</span><span aria-hidden="true">⌕</span><input id="search-input" type="search" placeholder="搜索标题或正文" autocomplete="off"></label><details class="filter-options"><summary>分类筛选 <span id="filter-active"></span></summary><label class="sr-only" for="category-filter">分类</label><select id="category-filter"><option value="">全部分类</option></select><button id="clear-filters" class="quiet-button" type="button">清除筛选</button></details></form>
+        <form id="filter-form" class="search-form">
+          <label class="search-label"><span class="sr-only">搜索笔记</span><span aria-hidden="true">⌕</span><input id="search-input" type="search" placeholder="搜索笔记，空格分隔关键词" autocomplete="off" maxlength="1000"></label>
+          <details class="filter-options"><summary>搜索与筛选 <span id="filter-active"></span></summary>
+            <label class="search-option" for="search-field">匹配内容<select id="search-field"><option value="all">标题与正文</option><option value="title">仅标题</option><option value="body">仅正文</option></select></label>
+            <label class="search-option" for="category-filter">分类<select id="category-filter"><option value="">全部分类</option></select></label>
+            <label class="search-descendants"><input id="search-descendants" type="checkbox">包含子文件夹</label>
+            <small class="search-help">空格分隔的关键词须全部匹配，不区分英文大小写。</small>
+            <button id="clear-filters" class="quiet-button" type="button">清除筛选</button>
+          </details>
+        </form>
         <p class="list-context" id="list-context">所有值得留下的想法。</p>
         <ul id="note-list" class="note-list" tabindex="-1" aria-label="笔记列表"></ul>
         <div id="list-empty" class="list-empty" hidden><span aria-hidden="true">✧</span><p id="empty-title">这里还没有笔记</p><small id="empty-hint">点击“新建笔记”，写下第一个想法。</small></div>
@@ -50,7 +62,13 @@
         <div id="reading-empty" class="reading-empty"><span class="empty-mark" aria-hidden="true">知</span><h2>给思考一点空间</h2><p>选择一篇笔记，或从一个新想法开始。</p><button id="empty-create" class="text-button" type="button">写一篇新笔记 ↗</button></div>
         <article id="note-detail" hidden>
           <div class="reading-toolbar"><button id="back-to-list" class="quiet-button mobile-back" type="button">← 列表</button><div id="note-breadcrumb" class="breadcrumb"></div><div class="reading-actions"><button id="edit-note" class="quiet-button" type="button">编辑</button><button id="delete-note" class="quiet-button danger" type="button">删除</button></div></div>
-          <div class="document-content"><img id="note-cover" class="note-cover" alt="笔记封面" hidden><span id="note-category" class="document-category"></span><h1 id="note-title"></h1><div id="note-body" class="note-body"></div>
+          <div class="document-content"><img id="note-cover" class="note-cover" alt="笔记封面" hidden><span id="note-category" class="document-category"></span><h1 id="note-title" tabindex="-1"></h1><div id="note-body" class="note-body"></div>
+            <section class="related-notes" aria-labelledby="related-notes-heading">
+              <div class="related-notes-heading"><h2 id="related-notes-heading">相关笔记 <span id="related-notes-count"></span></h2><span class="related-notes-hint">与关系图中的关联同步</span></div>
+              <p id="related-notes-status" class="related-notes-status" role="status"></p>
+              <ul id="related-notes-list" class="related-notes-list"></ul>
+              <button id="related-notes-retry" class="quiet-button" type="button" hidden>重新读取关联</button>
+            </section>
             <p id="note-information" class="note-information muted"></p>
           </div>
         </article>
@@ -82,7 +100,9 @@
     <form id="note-form" class="note-form">
       <header class="editor-toolbar"><div><span id="editor-heading" class="eyebrow">新建笔记</span><p id="editor-location" class="breadcrumb"></p></div><button id="close-editor" class="icon-button" type="button" aria-label="关闭编辑器">×</button></header>
       <fieldset id="editor-fields" class="editor-fields"><label class="sr-only" for="title-input">笔记标题</label><textarea id="title-input" class="title-input" rows="1" maxlength="500" placeholder="为这个想法起个名字" required></textarea><label class="sr-only" for="body-input">笔记正文</label><textarea id="body-input" class="body-input" placeholder="从这里开始写。一个知识点、一段理解，或一个还没想明白的问题……" required></textarea>
-        <details id="editor-more" class="editor-more"><summary>更多设置 <span>分类、封面</span></summary><div class="more-grid"><label class="setting-field">分类<input id="category-input" maxlength="100" value="未分类" required></label><div class="setting-field"><span>封面图 <small>PNG / JPG，不超过 5 MB</small></span><div class="cover-actions"><label class="secondary-button file-button" for="cover-input">选择图片<input id="cover-input" type="file" accept="image/png,image/jpeg"></label><button id="remove-cover" class="quiet-button" type="button">移除封面</button></div></div></div><img id="editor-cover" class="editor-cover" alt="封面预览" hidden></details>
+        <details id="editor-more" class="editor-more"><summary>更多设置 <span>分类、封面、相关笔记</span></summary><div class="more-grid">
+          <div class="setting-field category-picker"><label for="category-select">分类</label><select id="category-select" aria-describedby="category-hint"></select><label id="new-category-field" class="setting-field" hidden>新分类名称<input id="category-input" maxlength="100" value="未分类" placeholder="例如：Java 基础" autocomplete="off"></label><small id="category-hint">用于筛选笔记，不改变文件夹归属。</small></div>
+          <div class="setting-field"><span>封面图 <small>PNG / JPG，不超过 5 MB</small></span><div class="cover-actions"><label class="secondary-button file-button" for="cover-input">选择图片<input id="cover-input" type="file" accept="image/png,image/jpeg"></label><button id="remove-cover" class="quiet-button" type="button">移除封面</button></div></div></div><img id="editor-cover" class="editor-cover" alt="封面预览" hidden></details>
       </fieldset>
       <footer class="editor-footer"><p id="editor-message" role="status" aria-live="polite">内容保存在这台电脑上。</p><button id="save-note" class="primary-button" type="submit">保存笔记</button></footer>
     </form>

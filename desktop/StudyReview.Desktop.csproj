@@ -11,6 +11,7 @@
     <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
     <GenerateBindingRedirectsOutputType>true</GenerateBindingRedirectsOutputType>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\zhiyue.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="System.Web.Extensions" />
@@ -19,6 +20,7 @@
     <Compile Include="App.cs" />
     <Compile Include="AppDialog.cs" />
     <Compile Include="FileStore.cs" />
+    <EmbeddedResource Include="Assets\zhiyue.ico" LogicalName="StudyReviewDesktop.zhiyue.ico" />
     <Content Include="www\**\*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

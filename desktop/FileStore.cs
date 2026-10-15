@@ -19,6 +19,7 @@ namespace StudyReviewDesktop
         readonly object gate = new object();
         readonly string directory;
         readonly string dataFile;
+        readonly string draftFile;
         readonly string assets;
         readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 128 * 1024 * 1024, RecursionLimit = 100 };
         Workspace state;
@@ -27,6 +28,7 @@ namespace StudyReviewDesktop
         {
             this.directory = Path.GetFullPath(directory);
             dataFile = Path.Combine(this.directory, "workspace.json");
+            draftFile = Path.Combine(this.directory, "editor-draft.json");
             assets = Path.Combine(this.directory, "assets");
             if (File.Exists(dataFile)) {
                 try {
@@ -85,6 +87,16 @@ namespace StudyReviewDesktop
             }
             string[] parts = route.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
             if (route == "/workspace-info" && method == "GET") return Reply(200, new { dataDirectory = directory });
+            if (route == "/editor-draft") {
+                if (method == "GET") return ReadEditorDraft();
+                if (method == "PUT") {
+                    EditorDraft draft = DraftFields(Fields(body));
+                    draft.savedAt = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+                    PersistEditorDraft(draft);
+                    return Reply(200, draft);
+                }
+                if (method == "DELETE") { File.Delete(draftFile); return Reply(204); }
+            }
             if (route == "/cards" && method == "GET") return Reply(200, next.notes.OrderBy(n => n.id).ToList());
             if (route == "/cards" && method == "POST") {
                 var input = Fields(body); ValidateNote(input);
@@ -104,23 +116,25 @@ namespace StudyReviewDesktop
             if ((route == "/chapters" || route == "/chapters/all") && method == "GET")
                 return Reply(200, next.folders.Where(f => route.EndsWith("all", StringComparison.Ordinal) || f.parentId == null).OrderBy(f => f.position).ThenBy(f => f.id).ToList());
             if (route == "/chapters" && method == "POST") {
-                var input = Fields(body); string name = Text(input, "name", 100);
+                var input = Fields(body); string name = Text(input, "name", 100), description = OptionalText(input, "description", 1000);
                 long? parent = OptionalId(input, "parentId", false);
                 if (parent.HasValue) FindFolder(next, parent.Value);
                 int position = next.folders.Where(f => f.parentId == parent).Select(f => f.position).DefaultIfEmpty(0).Max() + 1;
-                var folder = new Folder { id = Allocate(ref next.nextIds.folder), name = name, parentId = parent, position = position };
+                var folder = new Folder { id = Allocate(ref next.nextIds.folder), name = name, description = description, parentId = parent, position = position };
                 next.folders.Add(folder); changed = true; return Reply(201, folder);
             }
             if (parts.Length == 2 && parts[0] == "chapters" && (method == "PUT" || method == "DELETE")) {
                 Folder folder = FindFolder(next, RouteId(parts[1]));
                 if (method == "PUT") {
-                    folder.name = Text(Fields(body), "name", 100);
+                    var input = Fields(body);
+                    folder.name = Text(input, "name", 100);
+                    if (input.ContainsKey("description")) folder.description = OptionalText(input, "description", 1000);
                     changed = true; return Reply(200, folder);
                 }
                 if (next.notes.Any(n => n.chapterId == folder.id) || next.folders.Any(f => f.parentId == folder.id))
                     Fail(409, "文件夹内还有笔记或子文件夹，请先移走内容再删除");
                 next.folders.Remove(folder);
-                next.layout.RemoveAll(p => p.kind == "folder" && p.itemId == folder.id);
+                RemovePositions(next, "folder", folder.id);
                 var siblings = next.folders.Where(f => f.parentId == folder.parentId).OrderBy(f => f.position).ThenBy(f => f.id).ToList();
                 for (int i = 0; i < siblings.Count; i++) siblings[i].position = i + 1;
                 changed = true; return Reply(204);
@@ -150,8 +164,14 @@ namespace StudyReviewDesktop
                 changed = true; return Reply(200, moving);
             }
             if (route == "/note-relations" && method == "GET") return Reply(200, next.relations.OrderBy(r => r.sourceId).ThenBy(r => r.targetId).ToList());
+            if (route == "/workspace-layouts" && method == "GET") return Reply(200, new {
+                vertical = SortedPositions(next.graphLayouts?.vertical), horizontal = SortedPositions(next.graphLayouts?.horizontal)
+            });
             if (route == "/workspace-layout" && method == "GET") return Reply(200, next.layout.OrderBy(n => n.kind, StringComparer.Ordinal).ThenBy(n => n.itemId).ToList());
-            if (route == "/workspace-layout" && method == "PUT") {
+            bool directionalLayout = parts.Length == 2 && parts[0] == "workspace-layouts";
+            if ((route == "/workspace-layout" || directionalLayout) && method == "PUT") {
+                string direction = directionalLayout ? parts[1] : null;
+                if (directionalLayout && direction != "vertical" && direction != "horizontal") Fail(400, "布局方向必须是 vertical 或 horizontal");
                 var input = Fields(body);
                 if (!input.TryGetValue("nodes", out object raw) || !(raw is object[])) Fail(400, "nodes 必须是数组");
                 var nodes = new List<Position>(); var keys = new HashSet<string>();
@@ -163,8 +183,18 @@ namespace StudyReviewDesktop
                     nodes.Add(new Position { kind = kind, itemId = id, x = Coordinate(fields, "x"), y = Coordinate(fields, "y") });
                 }
                 foreach (Position node in nodes) { if (node.kind == "note") FindNote(next, node.itemId); else FindFolder(next, node.itemId); }
-                foreach (Position node in nodes) { next.layout.RemoveAll(n => n.kind == node.kind && n.itemId == node.itemId); next.layout.Add(node); }
-                changed = nodes.Count > 0; return Reply(204);
+                List<Position> positions = next.layout;
+                if (directionalLayout) {
+                    if (next.graphLayouts == null) next.graphLayouts = new GraphLayouts();
+                    positions = direction == "vertical" ? next.graphLayouts.vertical : next.graphLayouts.horizontal;
+                    if (positions == null) {
+                        positions = new List<Position>();
+                        if (direction == "vertical") next.graphLayouts.vertical = positions; else next.graphLayouts.horizontal = positions;
+                        changed = true;
+                    }
+                }
+                foreach (Position node in nodes) { positions.RemoveAll(n => n.kind == node.kind && n.itemId == node.itemId); positions.Add(node); }
+                changed = changed || nodes.Count > 0; return Reply(204);
             }
             if (parts.Length >= 2 && parts[0] == "cards") {
                 long id = RouteId(parts[1]);
@@ -179,7 +209,7 @@ namespace StudyReviewDesktop
                     if (method == "DELETE") {
                         next.notes.Remove(note); next.reviews.RemoveAll(r => r.cardId == id);
                         next.relations.RemoveAll(r => r.sourceId == id || r.targetId == id);
-                        next.layout.RemoveAll(p => p.kind == "note" && p.itemId == id); next.covers.RemoveAll(c => c.cardId == id);
+                        RemovePositions(next, "note", id); next.covers.RemoveAll(c => c.cardId == id);
                         changed = true; return Reply(204);
                     }
                 }
@@ -233,6 +263,50 @@ namespace StudyReviewDesktop
             return Reply(404, new { message = "找不到此操作" });
         }
 
+        ApiResponse ReadEditorDraft()
+        {
+            if (!File.Exists(draftFile)) return Reply(204);
+            try {
+                var fields = Fields(json.DeserializeObject(File.ReadAllText(draftFile, Encoding.UTF8)));
+                EditorDraft draft = DraftFields(fields);
+                if (!fields.TryGetValue("savedAt", out object value) || !(value is string)
+                    || !DateTime.TryParseExact((string)value, "O", CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out DateTime savedAt)
+                    || savedAt.Kind != DateTimeKind.Utc) Fail(400, "草稿保存时间无效");
+                draft.savedAt = (string)value;
+                return Reply(200, draft);
+            } catch (Exception error) when (error is CommandError || error is ArgumentException || error is InvalidOperationException || error is FormatException || error is OverflowException) {
+                return Reply(500, new { message = "本地草稿文件损坏，已保留原文件；已保存的笔记不受影响。" });
+            }
+        }
+
+        void PersistEditorDraft(EditorDraft draft)
+        {
+            string temp = Path.Combine(directory, "editor-draft." + Guid.NewGuid().ToString("N") + ".tmp");
+            try {
+                WriteFile(temp, new UTF8Encoding(false).GetBytes(json.Serialize(draft)));
+                if (File.Exists(draftFile)) File.Replace(temp, draftFile, null, true);
+                else File.Move(temp, draftFile);
+            } finally { TryDelete(temp); }
+        }
+
+        static EditorDraft DraftFields(Dictionary<string, object> fields)
+        {
+            if (!fields.TryGetValue("baseline", out object baseline) || (baseline != null && (!(baseline is string) || ((string)baseline).Length > 1000000)))
+                Fail(400, "baseline 必须是字符串或 null，且不能超出长度限制");
+            return new EditorDraft {
+                noteId = OptionalId(fields, "noteId", true), folderId = OptionalId(fields, "folderId", true),
+                question = DraftText(fields, "question", 500), answer = DraftText(fields, "answer", 1000000),
+                category = DraftText(fields, "category", 100), baseline = (string)baseline
+            };
+        }
+
+        static string DraftText(Dictionary<string, object> fields, string key, int max)
+        {
+            if (!fields.TryGetValue(key, out object value) || !(value is string) || ((string)value).Length > max)
+                Fail(400, key + " 必须是字符串，且不能超出长度限制");
+            return (string)value;
+        }
+
         void Persist(Workspace next)
         {
             string temp = Path.Combine(directory, "workspace." + Guid.NewGuid().ToString("N") + ".tmp");
@@ -258,6 +332,12 @@ namespace StudyReviewDesktop
         {
             if (!fields.TryGetValue(key, out object raw) || !(raw is string text) || string.IsNullOrWhiteSpace(text) || text.Length > max) Fail(400, key + " 不能为空或超出长度限制");
             return (string)fields[key];
+        }
+        static string OptionalText(Dictionary<string, object> fields, string key, int max)
+        {
+            if (!fields.TryGetValue(key, out object raw) || raw == null) return null;
+            if (!(raw is string text) || text.Length > max) Fail(400, key + " 必须是文本且不能超出长度限制");
+            return (string)raw;
         }
         static void ValidateNote(Dictionary<string, object> input)
         {
@@ -309,6 +389,19 @@ namespace StudyReviewDesktop
             return bytes;
         }
 
+        static List<Position> SortedPositions(List<Position> positions) => positions?.OrderBy(p => p.kind, StringComparer.Ordinal).ThenBy(p => p.itemId).ToList();
+        static void RemovePositions(Workspace data, string kind, long id)
+        {
+            Predicate<Position> matches = p => p.kind == kind && p.itemId == id;
+            data.layout.RemoveAll(matches);
+            data.graphLayouts?.vertical?.RemoveAll(matches);
+            data.graphLayouts?.horizontal?.RemoveAll(matches);
+        }
+        static void ValidatePositions(List<Position> positions, HashSet<long> notes, HashSet<long> folders, Action<bool> need)
+        {
+            need(positions.All(p => p != null && (p.kind == "note" ? notes.Contains(p.itemId) : p.kind == "folder" && folders.Contains(p.itemId)) && !double.IsNaN(p.x) && !double.IsNaN(p.y) && !double.IsInfinity(p.x) && !double.IsInfinity(p.y) && Math.Abs(p.x) <= 100000 && Math.Abs(p.y) <= 100000));
+            need(positions.Select(p => p.kind + ":" + p.itemId).Distinct().Count() == positions.Count);
+        }
         static Workspace NewWorkspace() => new Workspace {
             version = 1, notes = new List<Note>(), folders = new List<Folder>(), reviews = new List<Review>(),
             relations = new List<Relation>(), layout = new List<Position>(), covers = new List<Cover>(), nextIds = new NextIds { note = 1, folder = 1, review = 1 }
@@ -318,7 +411,7 @@ namespace StudyReviewDesktop
             Action<bool> need = condition => { if (!condition) throw new InvalidDataException("知识库结构或引用无效"); };
             need(data != null && data.version == 1 && data.notes != null && data.folders != null && data.reviews != null && data.relations != null && data.layout != null && data.covers != null && data.nextIds != null);
             need(data.notes.All(n => n != null && n.id > 0 && !string.IsNullOrWhiteSpace(n.question) && n.question.Length <= 500 && !string.IsNullOrWhiteSpace(n.answer) && Encoding.UTF8.GetByteCount(n.answer) <= 65535 && !string.IsNullOrWhiteSpace(n.category) && n.category.Length <= 100));
-            need(data.folders.All(f => f != null && f.id > 0 && !string.IsNullOrWhiteSpace(f.name) && f.name.Length <= 100 && f.position > 0));
+            need(data.folders.All(f => f != null && f.id > 0 && !string.IsNullOrWhiteSpace(f.name) && f.name.Length <= 100 && (f.description == null || f.description.Length <= 1000) && f.position > 0));
             need(data.reviews.All(r => r != null && r.id > 0 && DateTime.TryParseExact(r.reviewedAt, "yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out _)));
             var notes = new HashSet<long>(data.notes.Select(n => n.id)); var folders = new HashSet<long>(data.folders.Select(f => f.id));
             need(notes.Count == data.notes.Count && folders.Count == data.folders.Count && data.reviews.Select(r => r.id).Distinct().Count() == data.reviews.Count);
@@ -331,17 +424,20 @@ namespace StudyReviewDesktop
             }
             need(data.relations.All(r => r != null && r.sourceId < r.targetId && notes.Contains(r.sourceId) && notes.Contains(r.targetId)));
             need(data.relations.Select(r => r.sourceId + ":" + r.targetId).Distinct().Count() == data.relations.Count);
-            need(data.layout.All(p => p != null && (p.kind == "note" ? notes.Contains(p.itemId) : p.kind == "folder" && folders.Contains(p.itemId)) && !double.IsNaN(p.x) && !double.IsNaN(p.y) && !double.IsInfinity(p.x) && !double.IsInfinity(p.y) && Math.Abs(p.x) <= 100000 && Math.Abs(p.y) <= 100000));
-            need(data.layout.Select(p => p.kind + ":" + p.itemId).Distinct().Count() == data.layout.Count);
+            ValidatePositions(data.layout, notes, folders, need);
+            if (data.graphLayouts?.vertical != null) ValidatePositions(data.graphLayouts.vertical, notes, folders, need);
+            if (data.graphLayouts?.horizontal != null) ValidatePositions(data.graphLayouts.horizontal, notes, folders, need);
             need(data.covers.All(c => c != null && notes.Contains(c.cardId) && (c.contentType == "image/png" || c.contentType == "image/jpeg") && c.file != null && Regex.IsMatch(c.file, "^[a-f0-9]{32}\\.(png|jpg)$")));
             need(data.covers.Select(c => c.cardId).Distinct().Count() == data.covers.Count);
         }
 
         class CommandError : Exception { public int Status; public CommandError(int status, string message) : base(message) { Status = status; } }
-        public class Workspace { public int version; public List<Note> notes; public List<Folder> folders; public List<Review> reviews; public List<Relation> relations; public List<Position> layout; public List<Cover> covers; public NextIds nextIds; }
+        public class Workspace { public int version; public List<Note> notes; public List<Folder> folders; public List<Review> reviews; public List<Relation> relations; public List<Position> layout; public GraphLayouts graphLayouts; public List<Cover> covers; public NextIds nextIds; }
+        public class GraphLayouts { public List<Position> vertical; public List<Position> horizontal; }
         public class NextIds { public long note; public long folder; public long review; }
         public class Note { public long id; public string question; public string answer; public string category; public long? chapterId; }
-        public class Folder { public long id; public long? parentId; public string name; public int position; }
+        public class EditorDraft { public long? noteId; public long? folderId; public string question; public string answer; public string category; public string baseline; public string savedAt; }
+        public class Folder { public long id; public long? parentId; public string name; public string description; public int position; }
         public class Review { public long id; public long cardId; public bool remembered; public string reviewedAt; }
         public class Relation { public long sourceId; public long targetId; }
         public class Position { public string kind; public long itemId; public double x; public double y; }

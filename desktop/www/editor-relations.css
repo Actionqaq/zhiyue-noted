@@ -1,0 +1,14 @@
+.editor-relations { margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--line); }
+.editor-relations-heading { display: flex; align-items: center; gap: 12px; }
+.editor-relations-heading h3 { margin: 0; color: var(--ink); font-size: 14px; font-weight: 600; }
+.editor-relations-heading > span { color: var(--muted); font-size: 11px; }
+.editor-relations p { margin: 9px 0 12px; font-size: 12px; line-height: 1.7; }
+.editor-relations-list { list-style: none; padding: 0; margin: 9px 0 16px; max-height: 215px; overflow-y: auto; }
+.editor-relations-list:empty { display: none; }
+.editor-relations-list li { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border-bottom: 1px solid var(--fine-line); border-radius: 5px; }
+.editor-relations-list li:hover { background: var(--hover); }
+.editor-relation-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.editor-relation-text > span { overflow-wrap: anywhere; }
+.editor-relation-text small { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.editor-relations-list button { flex: none; }
+#editor-relations-search { padding: 10px 12px; border: 1px solid var(--strong-line); border-radius: 6px; background: var(--field-bg); color: var(--ink); font: inherit; font-size: 12px; }

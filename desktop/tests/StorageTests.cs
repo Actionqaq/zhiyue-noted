@@ -24,6 +24,8 @@ class StorageTests
     static long Note(FileStore s, string title) => Id(Send(s, "POST", "/cards", "{\"question\":\"" + title + "\",\"answer\":\"Body\",\"category\":\"Java\"}", 201));
     static long Folder(FileStore s, string title, long? parent = null) => Id(Send(s, "POST", "/chapters", "{\"name\":\"" + title + "\",\"parentId\":" + (parent?.ToString() ?? "null") + "}", 201));
     static string P(long? parent, long? before = null) => "{\"parentId\":" + (parent?.ToString() ?? "null") + ",\"beforeId\":" + (before?.ToString() ?? "null") + "}";
+    static string Draft(string answer = "", long? note = null, long? folder = null, string baseline = null) =>
+        Json.Serialize(new { noteId = note, folderId = folder, question = "", answer = answer, category = "", baseline = baseline });
     static string ImageUrl(ImageFormat format, int width = 2)
     {
         using (var bitmap = new Bitmap(width, 2)) using (var stream = new MemoryStream()) {
@@ -83,12 +85,212 @@ class StorageTests
         Check(folders == Send(s, "GET", "/chapters/all", null, 200) && layout == Send(s, "GET", "/workspace-layout", null, 200), "Folder deletion, ordering and layout survive reopen");
         Send(s, "DELETE", "/chapters/" + empty, null, 404);
     }
+    static void FolderPropertiesTests(string root)
+    {
+        var s = new FileStore(root);
+        string file = Path.Combine(root, "workspace.json");
+        string description = "  Java 基础知识\n接口、集合与异常  ";
+        string created = Send(s, "POST", "/chapters", Json.Serialize(new { name = "Learning", parentId = (long?)null, description }), 201);
+        long id = Id(created);
+        var fields = (Dictionary<string, object>)Body(created);
+        Check(fields.ContainsKey("description") && (string)fields["description"] == description, "Folder creation preserves its exact optional description");
+        string renamed = Send(s, "PUT", "/chapters/" + id, "{\"name\":\"Renamed\"}", 200);
+        fields = (Dictionary<string, object>)Body(renamed);
+        Check((string)fields["description"] == description, "Legacy name-only updates retain the existing folder description");
+        Check(Send(new FileStore(root), "GET", "/chapters/all", null, 200).Contains("Java 基础知识"), "Folder descriptions survive reopening storage");
+        string updated = Send(s, "PUT", "/chapters/" + id, Json.Serialize(new { name = "Renamed", description = new string('x', 1000) }), 200);
+        Check(((string)((Dictionary<string, object>)Body(updated))["description"]).Length == 1000, "Folder description accepts its exact length limit");
+        string saved = File.ReadAllText(file), folders = Send(s, "GET", "/chapters/all", null, 200);
+        foreach (string invalid in new[] { Json.Serialize(new { name = "Must not commit", description = new string('x', 1001) }), "{\"name\":\"Must not commit\",\"description\":42}", "{\"name\":\"Must not commit\",\"description\":true}" }) {
+            Send(s, "PUT", "/chapters/" + id, invalid, 400);
+            Send(s, "POST", "/chapters", invalid, 400);
+        }
+        Check(saved == File.ReadAllText(file) && folders == Send(s, "GET", "/chapters/all", null, 200), "Invalid folder descriptions leave memory, persisted properties and next IDs unchanged");
+        using (var locked = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read)) {
+            Send(s, "PUT", "/chapters/" + id, "{\"name\":\"Must not commit\",\"description\":\"Must not commit\"}", 500);
+            Check(saved == File.ReadAllText(file) && folders == Send(s, "GET", "/chapters/all", null, 200), "Failed folder property writes roll back both name and description");
+        }
+        string cleared = Send(s, "PUT", "/chapters/" + id, "{\"name\":\"Renamed\",\"description\":\"\"}", 200);
+        Check((string)((Dictionary<string, object>)Body(cleared))["description"] == "", "An empty description explicitly clears the previous text");
+        cleared = Send(s, "PUT", "/chapters/" + id, "{\"name\":\"Renamed\",\"description\":null}", 200);
+        Check(((Dictionary<string, object>)Body(cleared))["description"] == null, "A nullable description remains compatible with optional-field clients");
+        var legacy = (Dictionary<string, object>)Body(File.ReadAllText(file));
+        var legacyFolder = (Dictionary<string, object>)((object[])legacy["folders"])[0];
+        legacyFolder.Remove("description");
+        string oldFile = Json.Serialize(legacy); File.WriteAllText(file, oldFile);
+        s = new FileStore(root);
+        fields = (Dictionary<string, object>)((object[])Body(Send(s, "GET", "/chapters/all", null, 200)))[0];
+        Check(fields["description"] == null && oldFile == File.ReadAllText(file), "Older files without descriptions load without rewriting the workspace");
+        Send(s, "PUT", "/chapters/" + id, "{\"name\":\"Legacy renamed\"}", 200);
+        string clean = File.ReadAllText(file);
+        var corrupt = (Dictionary<string, object>)Body(clean);
+        ((Dictionary<string, object>)((object[])corrupt["folders"])[0])["description"] = new string('x', 1001);
+        string invalidFile = Json.Serialize(corrupt); File.WriteAllText(file, invalidFile);
+        bool rejected = false;
+        try { new FileStore(root); } catch (InvalidDataException) { rejected = true; }
+        Check(rejected && invalidFile == File.ReadAllText(file), "Oversized descriptions in stored data are rejected without overwriting evidence");
+    }
+    static void EditorDraftTests(string root)
+    {
+        var s = new FileStore(root);
+        string file = Path.Combine(root, "workspace.json"), draftFile = Path.Combine(root, "editor-draft.json");
+        Check(Send(s, "GET", "/editor-draft", null, 204) == "null", "No draft returns no body");
+        Send(s, "DELETE", "/editor-draft", null, 204);
+        string saved = Send(s, "PUT", "/editor-draft", Draft(), 200);
+        var fields = (Dictionary<string, object>)Body(saved);
+        Check((string)fields["question"] == "" && (string)fields["answer"] == "" && (string)fields["category"] == "", "Drafts accept incomplete empty text");
+        Check(fields["noteId"] == null && fields["folderId"] == null && fields["baseline"] == null, "New-note draft retains nullable context");
+        Check(DateTime.TryParseExact((string)fields["savedAt"], "O", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out DateTime timestamp) && timestamp.Kind == DateTimeKind.Utc && Math.Abs((DateTime.UtcNow - timestamp).TotalSeconds) < 10, "Draft receives a current server UTC timestamp");
+        Check(!File.Exists(file) && !File.Exists(file + ".bak"), "Saving a draft does not create a workspace or backup");
+        s = new FileStore(root);
+        Check(saved == Send(s, "GET", "/editor-draft", null, 200), "Draft survives reopening storage");
+        var other = new FileStore(Path.Combine(root, "other-library"));
+        Send(other, "GET", "/editor-draft", null, 204);
+        long note = Note(s, "Stored note");
+        Note(s, "Another note");
+        byte[] workspace = File.ReadAllBytes(file), backup = File.ReadAllBytes(file + ".bak");
+        DateTime workspaceWrite = File.GetLastWriteTimeUtc(file), backupWrite = File.GetLastWriteTimeUtc(file + ".bak");
+        string baseline = "{\"question\":\"Stored note\",\"answer\":\"Body\",\"category\":\"Java\"}";
+        string text = "  unfinished\n草稿正文\t";
+        saved = Send(s, "PUT", "/editor-draft", Draft(text, 999999, 999998, baseline), 200);
+        fields = (Dictionary<string, object>)Body(saved);
+        Check((string)fields["answer"] == text && (string)fields["baseline"] == baseline && Convert.ToInt64(fields["noteId"]) == 999999 && Convert.ToInt64(fields["folderId"]) == 999998, "Draft preserves exact text, baseline and context even after a note or folder disappears");
+        Check(workspace.SequenceEqual(File.ReadAllBytes(file)) && backup.SequenceEqual(File.ReadAllBytes(file + ".bak")) && workspaceWrite == File.GetLastWriteTimeUtc(file) && backupWrite == File.GetLastWriteTimeUtc(file + ".bak"), "Draft updates leave workspace and backup bytes and timestamps unchanged");
+        foreach (string invalid in new[] {
+            "null", "[]", "{}", Draft().Replace("\"noteId\":null", "\"noteId\":0"), Draft().Replace("\"noteId\":null", "\"noteId\":1.5"),
+            Draft().Replace("\"folderId\":null", "\"folderId\":\"1\""), Draft().Replace("\"folderId\":null", "\"folderId\":-1"),
+            Draft().Replace("\"question\":\"\"", "\"question\":null"), Draft().Replace("\"category\":\"\"", "\"category\":true"),
+            Draft().Replace("\"baseline\":null", "\"baseline\":42"), Draft(new string('x', 1000001)), Draft("", null, null, new string('x', 1000001)),
+            Json.Serialize(new { noteId = (long?)null, folderId = (long?)null, question = new string('x', 501), answer = "", category = "", baseline = (string)null }),
+            Json.Serialize(new { noteId = (long?)null, folderId = (long?)null, question = "", answer = "", category = new string('x', 101), baseline = (string)null })
+        }) Send(s, "PUT", "/editor-draft", invalid, 400);
+        Check(saved == Send(s, "GET", "/editor-draft", null, 200), "Rejected drafts retain the previous recoverable draft");
+        using (var locked = new FileStream(draftFile, FileMode.Open, FileAccess.Read, FileShare.Read)) {
+            Send(s, "PUT", "/editor-draft", Draft("Must not replace"), 500);
+            Send(s, "DELETE", "/editor-draft", null, 500);
+            Check(saved == Send(s, "GET", "/editor-draft", null, 200), "Failed draft write/delete preserve the old draft");
+        }
+        s = new FileStore(root);
+        Check(saved == Send(s, "GET", "/editor-draft", null, 200), "Failed draft write preserves the recoverable draft after reopen");
+        Check(Directory.GetFiles(root, "*.tmp").Length == 0, "Failed draft write cleans only its temporary file");
+        Send(s, "PUT", "/editor-draft", Json.Serialize(new { noteId = note, folderId = (long?)null, question = new string('x', 500), answer = new string('x', 1000000), category = new string('x', 100), baseline = new string('x', 1000000), savedAt = "spoofed" }), 200);
+        fields = (Dictionary<string, object>)Body(Send(new FileStore(root), "GET", "/editor-draft", null, 200));
+        Check(((string)fields["answer"]).Length == 1000000 && (string)fields["savedAt"] != "spoofed", "Draft limit boundaries remain recoverable and caller cannot supply the save time");
+        string noteBefore = Send(s, "GET", "/cards/" + note, null, 200);
+        foreach (string corrupt in new[] { "broken-json", "null", "[]", "{}", saved.Replace("\"savedAt\":\"", "\"savedAt\":\"invalid"), saved.Replace("\"noteId\":999999", "\"noteId\":0") }) {
+            File.WriteAllText(draftFile, corrupt);
+            s = new FileStore(root);
+            Send(s, "GET", "/editor-draft", null, 500);
+            Check(File.ReadAllText(draftFile) == corrupt, "Corrupt draft is reported without overwriting its evidence");
+            Check(noteBefore == Send(s, "GET", "/cards/" + note, null, 200), "Corrupt draft does not prevent reading normal notes");
+        }
+        Note(s, "Created with corrupt draft");
+        Check(File.ReadAllText(draftFile).Contains("\"noteId\":0"), "Normal note writes leave a corrupt draft alone");
+        workspace = File.ReadAllBytes(file); backup = File.ReadAllBytes(file + ".bak");
+        Send(s, "DELETE", "/editor-draft", null, 204);
+        Send(s, "DELETE", "/editor-draft", null, 204);
+        Send(new FileStore(root), "GET", "/editor-draft", null, 204);
+        Check(!File.Exists(draftFile) && workspace.SequenceEqual(File.ReadAllBytes(file)) && backup.SequenceEqual(File.ReadAllBytes(file + ".bak")), "Discarding corrupt draft is idempotent and leaves saved notes and backup unchanged");
+    }
+    static void DirectionalLayoutTests(string root)
+    {
+        var s = new FileStore(root);
+        string file = Path.Combine(root, "workspace.json");
+        long note = Note(s, "Layout note"), other = Note(s, "Other note"), folder = Folder(s, "Layout folder");
+        string legacyBatch = Json.Serialize(new { nodes = new[] { new { kind = "note", itemId = note, x = 12, y = 34 } } });
+        Send(s, "PUT", "/workspace-layout", legacyBatch, 204);
+        // Remove the optional member to exercise a real pre-directional workspace.
+        var legacyFile = (Dictionary<string, object>)Body(File.ReadAllText(file));
+        legacyFile.Remove("graphLayouts");
+        File.WriteAllText(file, Json.Serialize(legacyFile));
+        s = new FileStore(root);
+        string initial = Send(s, "GET", "/workspace-layouts", null, 200);
+        var result = (Dictionary<string, object>)Body(initial);
+        Check(result["vertical"] == null && result["horizontal"] == null, "Legacy workspace has never-saved directional layouts");
+        string legacy = Send(s, "GET", "/workspace-layout", null, 200);
+        string untouched = File.ReadAllText(file);
+        Check(untouched == Json.Serialize(legacyFile), "Reading legacy workspace does not migrate or overwrite positions");
+        using (var locked = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read)) {
+            Send(s, "PUT", "/workspace-layouts/horizontal", "{\"nodes\":[]}", 500);
+            Check(initial == Send(s, "GET", "/workspace-layouts", null, 200), "Failed first save retains never-saved direction");
+        }
+        Send(s, "PUT", "/workspace-layouts/horizontal", "{\"nodes\":[]}", 204);
+        result = (Dictionary<string, object>)Body(Send(new FileStore(root), "GET", "/workspace-layouts", null, 200));
+        Check(result["vertical"] == null && ((object[])result["horizontal"]).Length == 0, "Empty save persists initialized direction separately from never-saved direction");
+        string verticalBatch = Json.Serialize(new { nodes = new[] {
+            new { kind = "note", itemId = note, x = 10, y = 20 },
+            new { kind = "note", itemId = other, x = 30, y = 40 },
+            new { kind = "folder", itemId = folder, x = 50, y = 60 }
+        } });
+        string horizontalBatch = verticalBatch.Replace("\"x\":10", "\"x\":900").Replace("\"y\":20", "\"y\":800");
+        Send(s, "PUT", "/workspace-layouts/vertical", verticalBatch, 204);
+        Send(s, "PUT", "/workspace-layouts/horizontal", horizontalBatch, 204);
+        Send(s, "PUT", "/workspace-layouts/vertical", legacyBatch, 204);
+        result = (Dictionary<string, object>)Body(Send(s, "GET", "/workspace-layouts", null, 200));
+        var vertical = ((object[])result["vertical"]).Cast<Dictionary<string, object>>().ToArray();
+        var horizontal = ((object[])result["horizontal"]).Cast<Dictionary<string, object>>().ToArray();
+        Check(vertical.Length == 3 && vertical.Single(p => (string)p["kind"] == "note" && Convert.ToInt64(p["itemId"]) == note)["x"].ToString() == "12", "Directional save patches only supplied nodes");
+        Check(horizontal.Length == 3 && horizontal.Single(p => (string)p["kind"] == "note" && Convert.ToInt64(p["itemId"]) == note)["x"].ToString() == "900", "Directional patch preserves other direction");
+        Check(legacy == Send(s, "GET", "/workspace-layout", null, 200), "Directional saves leave legacy coordinates intact");
+        string saved = Send(s, "GET", "/workspace-layouts", null, 200), disk = File.ReadAllText(file);
+        Check(saved == Send(new FileStore(root), "GET", "/workspace-layouts", null, 200), "Both directional layouts survive reopen");
+        Send(s, "PUT", "/workspace-layouts/diagonal", verticalBatch, 400);
+        Send(s, "PUT", "/workspace-layouts/vertical", verticalBatch.Replace("\"x\":10", "\"x\":100001"), 400);
+        Send(s, "PUT", "/workspace-layouts/vertical", Json.Serialize(new { nodes = new[] {
+            new { kind = "note", itemId = note, x = 999, y = 999 },
+            new { kind = "note", itemId = 999999L, x = 1, y = 1 }
+        } }), 404);
+        Send(s, "PUT", "/workspace-layouts/vertical", Json.Serialize(new { nodes = new[] {
+            new { kind = "note", itemId = note, x = 999, y = 999 },
+            new { kind = "note", itemId = note, x = 1, y = 1 }
+        } }), 400);
+        Check(saved == Send(s, "GET", "/workspace-layouts", null, 200) && disk == File.ReadAllText(file), "Invalid directional batches leave both memory and disk unchanged");
+        using (var locked = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read)) {
+            Send(s, "PUT", "/workspace-layouts/horizontal", legacyBatch, 500);
+            Send(s, "DELETE", "/cards/" + note, null, 500);
+            Send(s, "DELETE", "/chapters/" + folder, null, 500);
+            Check(saved == Send(s, "GET", "/workspace-layouts", null, 200) && disk == File.ReadAllText(file), "Write or delete failure rolls back both directional layouts");
+        }
+        Check(saved == Send(new FileStore(root), "GET", "/workspace-layouts", null, 200), "Failed directional writes preserve reopened state");
+        Check(Directory.GetFiles(root, "*.tmp").Length == 0, "Failed directional writes clean temporary files");
+        Send(s, "DELETE", "/cards/" + note, null, 204);
+        Send(s, "DELETE", "/chapters/" + folder, null, 204);
+        result = (Dictionary<string, object>)Body(Send(new FileStore(root), "GET", "/workspace-layouts", null, 200));
+        foreach (string direction in new[] { "vertical", "horizontal" }) {
+            var remaining = ((object[])result[direction]).Cast<Dictionary<string, object>>().ToArray();
+            Check(remaining.Length == 1 && (string)remaining[0]["kind"] == "note" && Convert.ToInt64(remaining[0]["itemId"]) == other, "Delete cleans " + direction + " while retaining unrelated positions");
+        }
+        string clean = File.ReadAllText(file);
+        var corruptLayouts = new[] {
+            "{\"vertical\":[null],\"horizontal\":null}",
+            "{\"vertical\":[{\"kind\":\"note\",\"itemId\":999999,\"x\":0,\"y\":0}]}",
+            "{\"horizontal\":[{\"kind\":\"folder\",\"itemId\":" + folder + ",\"x\":0,\"y\":0}]}",
+            "{\"vertical\":[{\"kind\":\"note\",\"itemId\":" + other + ",\"x\":100001,\"y\":0}]}",
+            "{\"vertical\":[{\"kind\":\"note\",\"itemId\":" + other + ",\"x\":\"NaN\",\"y\":0}]}",
+            "{\"horizontal\":[{\"kind\":\"note\",\"itemId\":" + other + ",\"x\":0,\"y\":\"Infinity\"}]}",
+            "{\"vertical\":[{\"kind\":\"note\",\"itemId\":" + other + ",\"x\":0,\"y\":0},{\"kind\":\"note\",\"itemId\":" + other + ",\"x\":1,\"y\":1}]}",
+            "{\"vertical\":\"invalid\"}", "[]", "\"invalid\""
+        };
+        foreach (string corruptLayout in corruptLayouts) {
+            var corrupted = (Dictionary<string, object>)Body(clean);
+            corrupted["graphLayouts"] = Body(corruptLayout);
+            string invalid = Json.Serialize(corrupted);
+            File.WriteAllText(file, invalid);
+            bool rejected = false;
+            try { new FileStore(root); } catch (InvalidDataException) { rejected = true; }
+            Check(rejected && File.ReadAllText(file) == invalid, "Corrupt directional layouts are rejected without overwriting evidence: " + corruptLayout);
+        }
+        File.WriteAllText(file, clean);
+    }
     static void Main()
     {
         string root = Path.Combine(Path.GetTempPath(), "study-review-storage-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try {
+            DirectionalLayoutTests(Path.Combine(root, "directional-layouts"));
+            EditorDraftTests(Path.Combine(root, "editor-draft"));
             FolderManagementTests(Path.Combine(root, "folder-management"));
+            FolderPropertiesTests(Path.Combine(root, "folder-properties"));
             var s = new FileStore(root);
             Check(Send(s, "GET", "/cards", null, 200) == "[]", "Initial notes must be empty");
             long one = Note(s, "One"), two = Note(s, "Two");
