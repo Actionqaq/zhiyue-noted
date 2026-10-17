@@ -6,6 +6,7 @@ export function createReadingSearch({ getCards = () => [], onOpenLink = () => {}
   const body = document.getElementById('note-body');
   const pane = document.querySelector('.reading-pane');
   const detail = document.getElementById('note-detail');
+  const toolbar = document.querySelector('.reading-toolbar');
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const limit = 500;
   const linkLimit = 2000;
@@ -41,7 +42,19 @@ export function createReadingSearch({ getCards = () => [], onOpenLink = () => {}
   button('关闭', '关闭正文搜索高亮（Esc）', dismiss);
   const notice = document.createElement('span'); notice.className = 'reading-search-limit'; notice.hidden = true;
   bar.append(back, count, controls, notice);
-  document.querySelector('.reading-toolbar').after(bar);
+  toolbar.after(bar);
+  let toolbarHeight = 0;
+  function measureToolbar() {
+    const height = toolbar.getBoundingClientRect().height;
+    // Hidden views report zero; keep the last visible height until they reopen.
+    if (height > 0 && height !== toolbarHeight) {
+      toolbarHeight = height;
+      pane.style.setProperty('--reading-toolbar-height', `${height}px`);
+    }
+    return toolbarHeight;
+  }
+  new ResizeObserver(measureToolbar).observe(toolbar);
+  measureToolbar();
 
   function select(index) {
     for (const mark of marks[current] || []) {
@@ -60,7 +73,7 @@ export function createReadingSearch({ getCards = () => [], onOpenLink = () => {}
   function jump(index) {
     if (!marks.length || detail.hidden || !pane.getClientRects().length) return false;
     select(index);
-    const top = pane.scrollTop + marks[index][0].getBoundingClientRect().top - pane.getBoundingClientRect().top - bar.getBoundingClientRect().height - 16;
+    const top = pane.scrollTop + marks[index][0].getBoundingClientRect().top - pane.getBoundingClientRect().top - measureToolbar() - bar.getBoundingClientRect().height - 16;
     pane.scrollTo({ top: Math.max(0, top), behavior: reducedMotion.matches ? 'auto' : 'smooth' });
     return true;
   }

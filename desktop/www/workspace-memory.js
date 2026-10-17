@@ -130,5 +130,5 @@ export function createWorkspaceMemory(state, actions) {
     }, { passive: true });
   }
   window.addEventListener('pagehide', remember);
-  return { restore, remember, setListHidden };
+  return { restore, remember, setListHidden, setSidebarHidden };
 }

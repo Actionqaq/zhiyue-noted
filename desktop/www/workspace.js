@@ -128,7 +128,7 @@ function setBusy(value) {
   folderProperties.setBusy(value);
   if (value) closeContextMenu();
   $('editor-fields').disabled = value;
-  for (const id of ['new-note', 'empty-create', 'new-folder', 'save-note', 'close-editor', 'insert-note-link', 'import-reading-button', 'export-reading-button', 'save-folder', 'close-folder', 'cancel-folder', 'folder-name', 'edit-note', 'delete-note', 'folder-up', 'folder-down', 'rename-folder', 'delete-folder']) $(id).disabled = value;
+  for (const id of ['new-note', 'empty-create', 'new-folder', 'save-note', 'close-editor', 'insert-note-link', 'import-reading-button', 'export-reading-button', 'save-folder', 'close-folder', 'cancel-folder', 'folder-name', 'locate-note', 'edit-note', 'delete-note', 'folder-up', 'folder-down', 'rename-folder', 'delete-folder']) $(id).disabled = value;
   document.querySelectorAll('[draggable]').forEach(element => { element.draggable = !value; });
   for (const id of ['note-form', 'folder-form', 'move-form']) $(id).setAttribute('aria-busy', String(value));
   if (!value) renderFolderTools();
@@ -396,6 +396,27 @@ async function openNoteInFolder(id, position) {
   const opened = await selectNote(id, true, position);
   return opened;
 }
+async function locateCurrentNote() {
+  if (!state.note || state.busy) return;
+  const id = state.note.id;
+  expandFolderAncestors(state.note.chapterId);
+  workspaceMemory?.setSidebarHidden(false);
+  renderTree();
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  if (state.note?.id !== id) return;
+  const target = $('folder-tree').querySelector(`.tree-note-button[data-id="${id}"]`);
+  if (!target) return;
+  const sidebar = document.querySelector('.sidebar');
+  const bounds = sidebar.getBoundingClientRect();
+  const row = target.getBoundingClientRect();
+  const stickyHeight = document.querySelector('.sidebar-nav').getBoundingClientRect().height
+    + (state.note.chapterId == null ? 0 : target.closest('.folder-branch')?.querySelector('.folder-row')?.getBoundingClientRect().height || 0);
+  const available = Math.max(row.height, bounds.height - stickyHeight);
+  sidebar.scrollTo({ top: Math.max(0, sidebar.scrollTop + row.top - bounds.top - stickyHeight - (available - row.height) / 2),
+    behavior: reducedMotion.matches ? 'instant' : 'smooth' });
+  target.focus({ preventScroll: true });
+  workspaceMemory?.remember();
+}
 function linkContext() {
   return state.note ? { id: state.note.id, folder: state.folder, query: $('search-input').value,
     category: $('category-filter').value, field: $('search-field').value, descendants: $('search-descendants').checked,
@@ -471,6 +492,7 @@ function renderNotes() {
   if (state.note && !cards.some(card => card.id === state.note.id)) clearDetail(false);
   const folder = state.chapters.find(chapter => chapter.id === state.folder);
   $('list-heading').textContent = folder ? folder.name : state.folder === null ? '未归类' : '全部笔记';
+  $('list-heading').title = $('list-heading').textContent;
   const category = $('category-filter').value;
   const hasFilters = Boolean(keyword || category);
   $('list-count').textContent = hasFilters ? `${cards.length} / ${notesInCurrentFolder().length} 篇` : `${cards.length} 篇`;
@@ -624,6 +646,7 @@ async function selectNote(id, reveal = true, positionOverride) {
     state.note = card;
     $('note-detail').hidden = false; $('reading-empty').hidden = true;
     $('note-breadcrumb').textContent = folderPath(card.chapterId);
+    $('note-breadcrumb').title = $('note-breadcrumb').textContent;
     $('note-category').textContent = card.category;
     $('note-information').textContent = `笔记 #${card.id} · ${folderPath(card.chapterId)}`;
     $('note-cover').hidden = true; $('note-cover').removeAttribute('src');
@@ -1092,9 +1115,10 @@ function closeContextMenu(restoreFocus = false) {
   contextTrigger = null;
 }
 function showContextMenu(event, keyboard = false) {
-  if (state.view !== 'files' || !state.loaded || state.busy || state.drag || document.querySelector('dialog[open]')) return;
+  if (!state.loaded || state.busy || state.drag || document.querySelector('dialog[open]')) return;
   const target = event.target;
   if (!(target instanceof Element) || target.closest('input,textarea,select,[contenteditable],form')) return;
+  if (state.view !== 'files' && !target.closest('.sidebar')) return;
   const noteButton = target.closest('.note-button, .tree-note-button');
   const folderRow = target.closest('.folder-row');
   const shortcut = target.closest('#all-notes,#unfiled-notes,#root-drop');
@@ -1104,6 +1128,7 @@ function showContextMenu(event, keyboard = false) {
   const items = [];
   let title;
   let trigger;
+  const returnView = state.view;
   const add = (label, action, { disabled = false, danger = false } = {}) => items.push({ label, action, disabled, danger });
   if (noteButton) {
     const id = Number(noteButton.dataset.id);
@@ -1111,8 +1136,8 @@ function showContextMenu(event, keyboard = false) {
     if (!card) return;
     title = card.question; trigger = noteButton;
     add('打开笔记', () => noteButton.matches('.tree-note-button') ? openNoteInFolder(id) : selectNote(id));
-    add('编辑笔记', () => editNote(id));
-    add('编辑属性', () => editNote(id, { properties: true }));
+    add('编辑笔记', () => editNote(id, { returnView }));
+    add('编辑属性', () => editNote(id, { properties: true, returnView }));
     add('移动到…', () => openMoveDialog(id));
     add('删除笔记', () => deleteNote(id), { danger: true });
   } else if (folderRow) {
@@ -1122,7 +1147,7 @@ function showContextMenu(event, keyboard = false) {
     title = folder.name; trigger = folderRow.querySelector('.folder-open');
     const family = siblings(folder.parentId);
     const index = family.findIndex(item => item.id === id);
-    add('在此新建笔记', () => openEditor(null, { folderId: id }));
+    add('在此新建笔记', () => openEditor(null, { folderId: id, returnView }));
     add('新建子文件夹', () => openFolderDialog(null, id));
     add('编辑属性', () => openFolderDialog(folder));
     add('上移', () => nudgeFolder(-1, id), { disabled: index <= 0 });
@@ -1133,7 +1158,7 @@ function showContextMenu(event, keyboard = false) {
     const parentId = blankLibrary ? currentParent() : null;
     title = blankLibrary ? $('list-heading').textContent : shortcut?.id === 'unfiled-notes' ? '未归类' : '知识库顶层';
     trigger = shortcut || (blankLibrary ? $('note-list') : $('folder-tree'));
-    add('新建笔记', () => openEditor(null, { folderId: parentId }));
+    add('新建笔记', () => openEditor(null, { folderId: parentId, returnView }));
     if (shortcut?.id !== 'unfiled-notes') add('新建文件夹', () => openFolderDialog(null, parentId));
     add('重新读取', () => reloadAll());
   }
@@ -1203,6 +1228,7 @@ contextMenu.addEventListener('keydown', event => {
   }
 });
 document.addEventListener('contextmenu', event => {
+  if (event.defaultPrevented) return;
   if (contextMenu.contains(event.target)) { event.preventDefault(); return; }
   closeContextMenu(); showContextMenu(event);
 });
@@ -1221,6 +1247,7 @@ $('move-dialog').addEventListener('cancel', event => { event.preventDefault(); c
 $('new-note').addEventListener('click', () => openEditor());
 $('empty-create').addEventListener('click', () => openEditor());
 $('edit-note').addEventListener('click', () => { if (state.note) openEditor(state.note); });
+$('locate-note').addEventListener('click', locateCurrentNote);
 $('delete-note').addEventListener('click', () => deleteNote());
 $('close-editor').addEventListener('click', () => closeEditor());
 $('editor-dialog').addEventListener('cancel', event => { event.preventDefault(); closeEditor(); });
