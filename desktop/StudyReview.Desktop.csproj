@@ -22,6 +22,7 @@
     <Compile Include="FileStore.cs" />
     <Compile Include="ReadingExport.cs" />
     <Compile Include="ReadingImport.cs" />
+    <Compile Include="RichBody.cs" />
     <EmbeddedResource Include="Assets\zhiyue.ico" LogicalName="StudyReviewDesktop.zhiyue.ico" />
     <Content Include="www\**\*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

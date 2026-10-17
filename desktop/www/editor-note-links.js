@@ -1,16 +1,13 @@
-import { createNoteLink } from './note-links.js';
 import { matchesSearch } from './search-utils.js';
 
-export function createEditorNoteLinks({ getCards, getEditorId, folderPath }) {
-  const body = document.getElementById('body-input');
+export function createEditorNoteLinks({ bodyEditor, getCards, getEditorId, folderPath }) {
   const editor = document.getElementById('editor-dialog');
   const fields = document.getElementById('editor-fields');
   const trigger = document.createElement('button');
   trigger.id = 'insert-note-link'; trigger.type = 'button';
   trigger.className = 'secondary-button editor-note-link-trigger'; trigger.textContent = '添加笔记链接';
-  const toolbar = document.createElement('div'); toolbar.className = 'editor-body-tools';
-  const hint = document.createElement('span'); hint.textContent = '选中文字，链接到另一篇笔记';
-  toolbar.append(trigger, hint); body.before(toolbar);
+  trigger.title = '选中文字，链接到另一篇笔记';
+  bodyEditor.toolbar.append(trigger);
 
   const dialog = document.createElement('dialog');
   dialog.id = 'note-link-dialog'; dialog.className = 'small-dialog note-link-dialog';
@@ -41,8 +38,8 @@ export function createEditorNoteLinks({ getCards, getEditorId, folderPath }) {
   }
   function open() {
     if (!editor.open || trigger.matches(':disabled') || dialog.open) return;
-    const start = body.selectionStart, end = body.selectionEnd;
-    captured = { start, end, direction: body.selectionDirection, value: body.value, selected: body.value.slice(start, end), scroll: body.scrollTop, fieldsScroll: fields.scrollTop };
+    const range = bodyEditor.captureSelection();
+    captured = { range, value: JSON.stringify(bodyEditor.getValue()), selected: bodyEditor.getSelectedText(range), fieldsScroll: fields.scrollTop };
     labelEdited = false; composing = false; search.value = '';
     label.value = multiline(captured.selected) ? '' : captured.selected;
     options.open = Boolean(captured.selected) && (!captured.selected.trim() || multiline(captured.selected));
@@ -52,13 +49,13 @@ export function createEditorNoteLinks({ getCards, getEditorId, folderPath }) {
     error(''); renderCandidates();
     dialog.showModal(); search.focus();
   }
-  function close(selection = captured) {
+  function close(selection = captured?.range) {
     const previous = captured;
     captured = null; composing = false; dialog.close();
     if (!previous || !editor.open || fields.disabled) return;
-    body.focus({ preventScroll: true });
-    body.setSelectionRange(selection.start, selection.end, selection.direction);
-    body.scrollTop = previous.scroll; fields.scrollTop = previous.fieldsScroll;
+    bodyEditor.focus();
+    bodyEditor.restoreSelection(selection);
+    fields.scrollTop = previous.fieldsScroll;
   }
   function insert(card) {
     if (!captured || trigger.matches(':disabled') || composing) return;
@@ -67,12 +64,9 @@ export function createEditorNoteLinks({ getCards, getEditorId, folderPath }) {
     if (!text.trim() || multiline(text)) {
       options.open = true; error('请填写单行显示文字，再选择目标笔记。'); label.focus(); return;
     }
-    if (body.value !== captured.value) { error('正文已发生变化，请取消后重新选择要链接的文字。'); return; }
+    if (JSON.stringify(bodyEditor.getValue()) !== captured.value) { error('正文已发生变化，请取消后重新选择要链接的文字。'); return; }
     try {
-      body.setRangeText(createNoteLink(text, card.id), captured.start, captured.end, 'end');
-      // The editor's existing input listeners update draft storage and the size indicator.
-      body.dispatchEvent(new Event('input', { bubbles: true }));
-      close({ start: body.selectionStart, end: body.selectionEnd, direction: body.selectionDirection });
+      close(bodyEditor.insertNoteLink(text, card.id, captured.range));
     } catch { error('暂时无法插入链接，请检查显示文字和目标笔记后重试。'); }
   }
   trigger.addEventListener('click', open);

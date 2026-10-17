@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https://assets.study.local data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>知页 · 学习复习助手</title>
   <link rel="icon" type="image/png" href="zhiyue-icon.png">
   <script src="theme.js"></script>
@@ -16,6 +16,8 @@
   <link rel="stylesheet" href="editor-relations.css">
   <link rel="stylesheet" href="folder-properties.css">
   <link rel="stylesheet" href="graph.css">
+  <link rel="stylesheet" href="vendor/quill.core.css">
+  <link rel="stylesheet" href="rich-editor.css">
 </head>
 <body>
   <header class="app-header">
@@ -106,7 +108,7 @@
   <dialog id="editor-dialog" class="editor-dialog" aria-labelledby="editor-heading">
     <form id="note-form" class="note-form">
       <header class="editor-toolbar"><div><span id="editor-heading" class="eyebrow">新建笔记</span><p id="editor-location" class="breadcrumb"></p></div><button id="close-editor" class="icon-button" type="button" aria-label="关闭编辑器">×</button></header>
-      <fieldset id="editor-fields" class="editor-fields"><label class="sr-only" for="title-input">笔记标题</label><textarea id="title-input" class="title-input" rows="1" maxlength="500" placeholder="为这个想法起个名字" required></textarea><label class="sr-only" for="body-input">笔记正文</label><textarea id="body-input" class="body-input" placeholder="从这里开始写。一个知识点、一段理解，或一个还没想明白的问题……" aria-describedby="body-size" required></textarea>
+      <fieldset id="editor-fields" class="editor-fields"><label class="sr-only" for="title-input">笔记标题</label><textarea id="title-input" class="title-input" rows="1" maxlength="500" placeholder="为这个想法起个名字" required></textarea><div id="body-input" class="body-input" aria-describedby="body-size"></div>
         <details id="editor-more" class="editor-more"><summary>更多设置 <span>分类、封面、相关笔记</span></summary><div class="more-grid">
           <div class="setting-field category-picker"><label for="category-select">分类</label><select id="category-select" aria-describedby="category-hint"></select><label id="new-category-field" class="setting-field" hidden>新分类名称<input id="category-input" maxlength="100" value="未分类" placeholder="例如：Java 基础" autocomplete="off"></label><small id="category-hint">用于筛选笔记，不改变文件夹归属。</small></div>
           <div class="setting-field"><span>封面图 <small>PNG / JPG，不超过 5 MB</small></span><div class="cover-actions"><label class="secondary-button file-button" for="cover-input">选择图片<input id="cover-input" type="file" accept="image/png,image/jpeg"></label><button id="remove-cover" class="quiet-button" type="button">移除封面</button></div></div></div><img id="editor-cover" class="editor-cover" alt="封面预览" hidden></details>
@@ -126,6 +128,7 @@
       <div class="dialog-actions"><button id="cancel-move" class="quiet-button" type="button">取消</button><button id="confirm-move" class="primary-button" type="submit">移动</button></div>
     </form>
   </dialog>
+  <script src="vendor/quill.js"></script>
   <script type="module" src="workspace.js"></script>
 </body>
 </html>

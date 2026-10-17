@@ -17,6 +17,10 @@ if (-not $SkipTests) {
     if ($LASTEXITCODE -ne 0) { throw '阅读版导入检查构建失败。' }
     & (Join-Path $desktopRoot 'tests\bin\Release\net48\ReadingImportTests.exe')
     if ($LASTEXITCODE -ne 0) { throw '阅读版导入检查未通过。' }
+    dotnet build (Join-Path $desktopRoot 'tests\RichBodyTests.csproj') -c Release --nologo
+    if ($LASTEXITCODE -ne 0) { throw '富文本正文检查构建失败。' }
+    & (Join-Path $desktopRoot 'tests\bin\Release\net48\RichBodyTests.exe')
+    if ($LASTEXITCODE -ne 0) { throw '富文本正文检查未通过。' }
 }
 dotnet build (Join-Path $desktopRoot 'StudyReview.Desktop.csproj') -c Release --nologo
 if ($LASTEXITCODE -ne 0) { throw '桌面应用构建失败。' }
@@ -39,10 +43,15 @@ $notice = @'
 需预装 .NET Framework 4.8 和 WebView2 Runtime；本包不内置，也不会自动安装。
 运行环境就绪后可离线使用，无须 Java、MySQL 或另行启动服务。
 
+编辑：选中文字后设置格式；Ctrl+V 粘贴图片或点击“＋ 图片”，点击图片调整大小和对齐。
+Ctrl+S 正式保存；正文草稿包含排版和正文图片，未保存的封面需重新选择。
+首次保存富文本或富草稿会升级数据格式，请继续使用本版或更新版本，旧版无法打开。
+
 数据：%LOCALAPPDATA%\StudyReviewAssistant\workspace
 查看或备份：文件 → 打开数据文件夹 / 备份知识库。
 分享：顶部“导出”或 文件 → 导出阅读版，保存 HTML 后可用浏览器离线阅读。
 导入：顶部“导入”选择新版知页 HTML，预览后确认；内容放进新文件夹，保留原有笔记。
+关系图：通过“当前画布”切换顶层文件夹或全局图，各画布单独保存排布和视野，共用本地笔记。
 导入文件最多 32 MiB；普通网页或旧版知页 HTML 不支持。HTML 不包含复习记录、画布位置和草稿，不能替代备份。
 迁移时先退出软件，再复制完整数据目录；只复制软件不会带走笔记。
 

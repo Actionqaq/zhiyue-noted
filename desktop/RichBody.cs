@@ -1,0 +1,208 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Web.Script.Serialization;
+
+namespace StudyReviewDesktop
+{
+    // Store a small, explicit subset of Quill's document Delta, never pasted HTML.
+    public static class RichBody
+    {
+        public const int ByteLimit = 4 * 1024 * 1024;
+        const int OperationLimit = 20000;
+        static readonly HashSet<string> BooleanAttributes = new HashSet<string> { "bold", "italic", "underline", "strike", "code", "blockquote" };
+        static JavaScriptSerializer Serializer() => new JavaScriptSerializer { MaxJsonLength = ByteLimit * 2, RecursionLimit = 20 };
+        static InvalidDataException Invalid(string detail) => new InvalidDataException("富文本正文无效：" + detail);
+        public static bool IsImageId(string value) => value != null && Regex.IsMatch(value, "\\Abody-[a-f0-9]{32}\\.(png|jpg)\\z");
+        static Dictionary<string, object> Object(object value) => value as Dictionary<string, object> ?? throw Invalid("需要对象。");
+        static long LinkId(object value)
+        {
+            long id;
+            if (value is int || value is long) id = Convert.ToInt64(value, CultureInfo.InvariantCulture);
+            else if (!(value is string text) || !long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out id)) throw Invalid("笔记链接编号必须是正整数。");
+            if (id <= 0 || id > 9007199254740991L) throw Invalid("笔记链接编号超出范围。");
+            return id;
+        }
+        static Dictionary<string, object> Attributes(object raw, bool image)
+        {
+            var attrs = new Dictionary<string, object>();
+            if (raw == null) return attrs;
+            foreach (var entry in Object(raw)) {
+                string key = entry.Key; object value = entry.Value;
+                if (image && key != "width") throw Invalid("图片只支持宽度属性；段落对齐应设置在换行上。");
+                if (BooleanAttributes.Contains(key)) {
+                    if (!(value is bool)) throw Invalid(key + " 必须是布尔值。");
+                    if ((bool)value) attrs[key] = true;
+                } else if (key == "color" || key == "background") {
+                    if (!(value is string color) || !Regex.IsMatch(color, "\\A#(?:[a-fA-F0-9]{3}|[a-fA-F0-9]{6})\\z")) throw Invalid("颜色必须使用十六进制色值。");
+                    color = color.ToLowerInvariant();
+                    attrs[key] = color.Length == 4 ? "#" + color[1] + color[1] + color[2] + color[2] + color[3] + color[3] : color;
+                } else if (key == "size") {
+                    if (!(value is string size) || !new[] { "14px", "16px", "20px", "24px", "32px" }.Contains(size)) throw Invalid("字号不受支持。");
+                    attrs[key] = size;
+                } else if (key == "header") {
+                    if (!(value is int heading) || heading < 1 || heading > 3) throw Invalid("标题层级应为 1 至 3。");
+                    attrs[key] = heading;
+                } else if (key == "list") {
+                    if (!(value is string list) || (list != "ordered" && list != "bullet")) throw Invalid("列表样式不受支持。");
+                    attrs[key] = list;
+                } else if (key == "align") {
+                    if (!(value is string align) || !new[] { "center", "right", "justify" }.Contains(align)) throw Invalid("对齐方式不受支持。");
+                    attrs[key] = align;
+                } else if (key == "noteLink") attrs[key] = LinkId(value);
+                else if (key == "width" && image) {
+                    if (!(value is string width) || !new[] { "50%", "75%", "100%" }.Contains(width)) throw Invalid("图片宽度不受支持。");
+                    attrs[key] = width;
+                } else throw Invalid("不支持属性 " + key + "。");
+            }
+            return attrs;
+        }
+        static List<Dictionary<string, object>> Parse(string source)
+        {
+            if (source == null) return new List<Dictionary<string, object>>();
+            if (Encoding.UTF8.GetByteCount(source) > ByteLimit) throw Invalid("格式内容超过 4 MiB，请拆分笔记。");
+            try {
+                var root = Object(Serializer().DeserializeObject(source));
+                if (root.Count != 1 || !root.TryGetValue("ops", out object value) || !(value is object[] ops) || ops.Length > OperationLimit) throw Invalid("需要 ops 数组且不能超过 20000 项。");
+                var result = new List<Dictionary<string, object>>();
+                foreach (object raw in ops) {
+                    var op = Object(raw);
+                    if (!op.TryGetValue("insert", out object insert) || op.Keys.Any(k => k != "insert" && k != "attributes")) throw Invalid("正文只允许插入项。");
+                    bool image = !(insert is string);
+                    if (image) {
+                        var embed = Object(insert);
+                        if (embed.Count != 1 || !embed.TryGetValue("image", out object asset) || !(asset is string name) || !IsImageId(name)) throw Invalid("图片引用必须是本地正文图片编号。");
+                        insert = new Dictionary<string, object> { { "image", name } };
+                    }
+                    var normalized = new Dictionary<string, object> { { "insert", insert } };
+                    var attrs = Attributes(op.TryGetValue("attributes", out object rawAttrs) ? rawAttrs : null, image);
+                    if (attrs.Count > 0) normalized["attributes"] = attrs;
+                    result.Add(normalized);
+                }
+                return result;
+            } catch (Exception error) when (error is ArgumentException || error is InvalidOperationException || error is FormatException || error is OverflowException) {
+                throw Invalid("JSON 结构或内容无法解析。");
+            }
+        }
+        static string Serialize(List<Dictionary<string, object>> ops)
+        {
+            string value = Serializer().Serialize(new { ops });
+            if (Encoding.UTF8.GetByteCount(value) > ByteLimit) throw Invalid("格式内容超过 4 MiB，请拆分笔记。");
+            return value;
+        }
+        static Dictionary<string, object> Attrs(Dictionary<string, object> op) => op.TryGetValue("attributes", out object value) ? Object(value) : new Dictionary<string, object>();
+        public static string Normalize(string source) => source == null ? null : Serialize(Parse(source));
+        static string EscapeLabel(string label) => label.Replace("\\", "\\\\").Replace("[", "\\[").Replace("]", "\\]");
+        public static string ToAnswer(string source)
+        {
+            var answer = new StringBuilder(); var label = new StringBuilder(); long? linked = null;
+            Action flushLink = () => {
+                if (label.Length > 0) {
+                    if (linked.HasValue && ReadingImport.HasLinkLabel(label.ToString())) answer.Append('[').Append(EscapeLabel(label.ToString())).Append("](note:").Append(linked.Value).Append(')');
+                    else answer.Append(label);
+                    label.Clear();
+                }
+                linked = null;
+            };
+            foreach (var op in Parse(source)) {
+                if (!(op["insert"] is string text)) { flushLink(); answer.Append("[图片]"); continue; }
+                var attrs = Attrs(op);
+                long? target = attrs.TryGetValue("noteLink", out object id) ? LinkId(id) : (long?)null;
+                string[] lines = text.Split('\n');
+                for (int i = 0; i < lines.Length; i++) {
+                    if (linked != target) flushLink();
+                    linked = target; label.Append(lines[i]);
+                    if (i + 1 < lines.Length) { flushLink(); answer.Append('\n'); }
+                }
+            }
+            flushLink();
+            if (answer.Length > 0 && answer[answer.Length - 1] == '\n') answer.Length--;
+            return answer.ToString();
+        }
+        public static IEnumerable<string> ImageIds(string source) => Parse(source).Where(op => !(op["insert"] is string)).Select(op => (string)Object(op["insert"])["image"]).Distinct(StringComparer.Ordinal);
+        public static string MapReferences(string source, IDictionary<long, long> noteIds, IDictionary<string, string> imageIds)
+        {
+            if (source == null) return null;
+            var ops = Parse(source);
+            long? missingLink = null; Dictionary<string, object> lastMissing = null;
+            Action finishMissing = () => {
+                if (lastMissing != null) lastMissing["insert"] = (string)lastMissing["insert"] + "（未包含或已删除）";
+                missingLink = null; lastMissing = null;
+            };
+            foreach (var op in ops) {
+                if (op["insert"] is string text) {
+                    var attrs = Attrs(op);
+                    if (attrs.TryGetValue("noteLink", out object raw)) {
+                        long target = LinkId(raw);
+                        if (noteIds.TryGetValue(target, out long mapped)) { finishMissing(); attrs["noteLink"] = mapped; }
+                        else {
+                            if (missingLink != target) finishMissing();
+                            missingLink = target; lastMissing = op; attrs.Remove("noteLink");
+                        }
+                        if (attrs.Count == 0) op.Remove("attributes");
+                    } else finishMissing();
+                } else {
+                    finishMissing();
+                    var embed = Object(op["insert"]); string name = (string)embed["image"];
+                    if (imageIds.TryGetValue(name, out string replacement)) embed["image"] = replacement;
+                    else { op["insert"] = "（图片缺失，本次未包含）"; op.Remove("attributes"); }
+                }
+            }
+            finishMissing();
+            return Serialize(ops);
+        }
+        static string E(string value) => WebUtility.HtmlEncode(value ?? "");
+        static string Inline(string text, Dictionary<string, object> attrs, IDictionary<long, FileStore.Note> notes)
+        {
+            string content = E(text);
+            foreach (var format in new[] { new[] { "code", "code" }, new[] { "bold", "strong" }, new[] { "italic", "em" }, new[] { "underline", "u" }, new[] { "strike", "s" } })
+                if (attrs.ContainsKey(format[0])) content = "<" + format[1] + ">" + content + "</" + format[1] + ">";
+            var style = new StringBuilder();
+            foreach (var entry in new[] { new[] { "color", "color" }, new[] { "background", "background-color" }, new[] { "size", "font-size" } })
+                if (attrs.TryGetValue(entry[0], out object value)) style.Append(entry[1]).Append(':').Append(value).Append(';');
+            if (style.Length > 0) content = "<span style=\"" + style + "\">" + content + "</span>";
+            if (attrs.TryGetValue("noteLink", out object raw)) {
+                long id = LinkId(raw);
+                content = notes.ContainsKey(id) ? "<a href=\"#note-" + id + "\">" + content + "</a>"
+                    : "<span class=\"unavailable\">" + content + "</span><span class=\"link-state\">（未包含或已删除）</span>";
+            }
+            return content;
+        }
+        public static string RenderHtml(string source, IDictionary<long, FileStore.Note> notes, IDictionary<string, string> imageDataUrls)
+        {
+            var html = new StringBuilder(); var line = new StringBuilder(); string openList = null;
+            Action<Dictionary<string, object>> flush = attrs => {
+                string list = attrs.TryGetValue("list", out object listValue) ? ((string)listValue == "ordered" ? "ol" : "ul") : null;
+                if (openList != list) { if (openList != null) html.Append("</").Append(openList).Append('>'); if (list != null) html.Append('<').Append(list).Append('>'); openList = list; }
+                string tag = list != null ? "li" : attrs.TryGetValue("header", out object header) ? "h" + header : "p";
+                if (attrs.ContainsKey("blockquote")) html.Append("<blockquote>");
+                html.Append('<').Append(tag);
+                if (attrs.TryGetValue("align", out object align)) html.Append(" style=\"text-align:").Append(align).Append("\"");
+                html.Append('>').Append(line.Length == 0 ? "<br>" : line.ToString()).Append("</").Append(tag).Append('>');
+                if (attrs.ContainsKey("blockquote")) html.Append("</blockquote>");
+                line.Clear();
+            };
+            var ids = notes.Keys.ToDictionary(id => id, id => id);
+            var images = imageDataUrls.Keys.ToDictionary(id => id, id => id, StringComparer.Ordinal);
+            foreach (var op in Parse(MapReferences(source, ids, images))) {
+                var attrs = Attrs(op);
+                if (op["insert"] is string text) {
+                    string[] parts = text.Split('\n');
+                    for (int i = 0; i < parts.Length; i++) { if (parts[i].Length > 0) line.Append(Inline(parts[i], attrs, notes)); if (i + 1 < parts.Length) flush(attrs); }
+                } else {
+                    string id = (string)Object(op["insert"])["image"];
+                    if (imageDataUrls.TryGetValue(id, out string data)) line.Append("<img class=\"body-image\" alt=\"笔记插图\" src=\"").Append(E(data)).Append("\" style=\"width:").Append(attrs.TryGetValue("width", out object width) ? width : "100%").Append("\">");
+                    else line.Append("<span class=\"missing\">（图片缺失，本次未能导出）</span>");
+                }
+            }
+            if (line.Length > 0) flush(new Dictionary<string, object>());
+            if (openList != null) html.Append("</").Append(openList).Append('>');
+            return html.ToString();
+        }
+    }
+}

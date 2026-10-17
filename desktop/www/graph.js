@@ -2,6 +2,7 @@ import { request } from './bridge.js';
 import { createGraphExplorer } from './graph-explorer.js';
 import { searchRank } from './search-utils.js';
 import { parseNoteLinks } from './note-links.js';
+import { normalizeRichBody, richBodyToText } from './rich-body.js';
 import { arrangeRelatedNodes } from './graph-related-layout.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -49,7 +50,8 @@ function curvePath(a, b, fromPort, toPort, bend = { x: 0, y: 0 }) {
 }
 
 export function createGraphView(container, options = {}) {
-  const { onOpenNote = () => {}, onEditNote = () => {}, getFolderActions = () => [], onChanged = async () => {}, onMessage = () => {} } = options;
+  const { onOpenNote = () => {}, onEditNote = () => {}, getFolderActions = () => [], onChanged = async () => {}, onMessage = () => {}, onBusyChange = () => {}, scope = 'all' } = options;
+  const scopedPath = path => `${path}?scope=${encodeURIComponent(scope)}`;
   const markerId = `graph-arrow-${++graphNumber}`;
   const root = element('section', 'knowledge-graph');
   root.setAttribute('aria-label', '笔记关系视图');
@@ -78,7 +80,7 @@ export function createGraphView(container, options = {}) {
   }
   tools.append(directionSwitch);
   const arrangeButton = tool('按层级整理', '仅重新排列当前方向的全部节点，并保存新的位置', () => arrangeAndSave());
-  const relatedArrangeButton = tool('按关联整理', '按手工关联和文件夹归属让相连节点靠近，保留内容与关系，并保存当前方向的位置', () => arrangeAndSave('related'));
+  const relatedArrangeButton = tool('按关联整理', '让关联紧密的笔记自然聚拢、分支向外展开，保留内容与关系，并保存当前方向的位置', () => arrangeAndSave('related'));
   const restoreArrangeButton = tool('恢复整理前', '恢复本方向上一次整理前的位置；拖动、切换方向、重新读取或离开关系视图后失效', restoreArrangement);
   restoreArrangeButton.hidden = true;
   const expandButton = tool('全部展开', '展开关系视图中所有收起的文件夹，保留节点位置', expandAllFolders);
@@ -101,7 +103,8 @@ export function createGraphView(container, options = {}) {
   guideContent.append(element('h3', '', '操作说明'), legend, help,
     element('p', '', '单击预览，双击打开正文。拖动文件夹带动整条分支，右键打开操作菜单。'),
     element('p', '', '右键连线可解除笔记关联，或将子项移出当前文件夹。也可以单击连线，再使用底部按钮；笔记内容都会保留。'),
-    element('p', '', '找不到节点时，使用右下角“居中全部”自动适配视野；“查找节点”或 Ctrl+F 可按名称和正文查找并定位。'));
+    element('p', '', '找不到节点时，使用右下角“居中全部”自动适配视野；“查找节点”或 Ctrl+F 可按名称和正文查找并定位。'),
+    element('p', '', '每个顶层文件夹是一个独立画布。搜索、整理与居中仅作用于当前画布；跨画布的关联会保留，可切换“全部内容（全局）”查看。'));
   guide.append(guideToggle, guideContent);
   tools.append(guide);
   const stage = element('div', 'graph-stage');
@@ -218,6 +221,7 @@ export function createGraphView(container, options = {}) {
   const visibleNodeKeys = new Set();
   const descendantCounts = new Map();
   let preferencesKey = null, preferencesPromise = null;
+  let preferenceTimer = null;
   let toolsCollapsed = false;
   let savedLayouts = { vertical: null, horizontal: null };
   const directionViews = new Map();
@@ -522,8 +526,10 @@ export function createGraphView(container, options = {}) {
   }
 
   function rememberGraphPreferences() {
-    if (!preferencesKey) return;
-    try { localStorage.setItem(preferencesKey, JSON.stringify({ version: 1, direction: savedLayoutDirection, collapsedFolders: [...collapsedFolders], toolsCollapsed })); }
+    clearTimeout(preferenceTimer);
+    if (!preferencesKey || disposed) return;
+    if (fitted) directionViews.set(layoutDirection, { ...view });
+    try { localStorage.setItem(preferencesKey, JSON.stringify({ version: 1, direction: savedLayoutDirection, collapsedFolders: [...collapsedFolders], toolsCollapsed, views: Object.fromEntries(directionViews) })); }
     catch { /* Display preferences must not prevent editing notes or saving their positions. */ }
   }
 
@@ -550,13 +556,21 @@ export function createGraphView(container, options = {}) {
         const info = await response.json();
         if (typeof info?.dataDirectory !== 'string' || !info.dataDirectory.trim()) return;
         const directory = info.dataDirectory.trim().replaceAll('/', '\\').replace(/\\+$/, '').toLowerCase();
-        preferencesKey = `zhiyue.graph-ui.v1:${directory}`;
+        if (disposed) return;
+        const legacyKey = `zhiyue.graph-ui.v1:${directory}`;
+        preferencesKey = scope === 'all' ? legacyKey : `${legacyKey}:canvas:${scope}`;
         const saved = JSON.parse(localStorage.getItem(preferencesKey));
         if (!saved || saved.version !== 1) return;
         layoutDirection = saved.direction === 'horizontal' ? 'horizontal' : 'vertical';
         savedLayoutDirection = layoutDirection;
         setToolsCollapsed(saved.toolsCollapsed === true, false);
         collapsedFolders = new Set(Array.isArray(saved.collapsedFolders) ? saved.collapsedFolders.filter(id => validId(id) && (!dataReady || nodes.has(key('folder', id)))) : []);
+        for (const direction of ['vertical', 'horizontal']) {
+          const camera = saved.views?.[direction];
+          if (camera && Number.isFinite(camera.x) && Number.isFinite(camera.y) && Number.isFinite(camera.scale) && camera.scale > 0 && camera.scale <= 3)
+            directionViews.set(direction, { x: camera.x, y: camera.y, scale: camera.scale });
+        }
+        if (directionViews.has(layoutDirection)) { view = { ...directionViews.get(layoutDirection) }; fitted = true; }
       } catch { /* Missing or damaged preferences use the normal expanded view. */ }
     })();
     return preferencesPromise;
@@ -709,6 +723,7 @@ export function createGraphView(container, options = {}) {
   }
 
   function controls() {
+    onBusyChange(loading || saving || mutating);
     arrangeButton.disabled = !layoutReady || loading || saving || mutating || !nodes.size;
     relatedArrangeButton.disabled = !relationsReady || arrangeButton.disabled;
     restoreArrangeButton.hidden = !arrangementSnapshot || arrangementSnapshot.direction !== layoutDirection;
@@ -738,6 +753,10 @@ export function createGraphView(container, options = {}) {
     const percent = view.scale * 100;
     zoomLabel.textContent = `${Number(percent.toFixed(percent < 1 ? 2 : percent < 10 ? 1 : 0))}%`;
     if (connection?.client) updateConnectionPointer(connection.client);
+    if (visible && fitted && preferencesKey) {
+      clearTimeout(preferenceTimer);
+      preferenceTimer = setTimeout(rememberGraphPreferences, 150);
+    }
   }
 
   function graphPoint(clientX, clientY) {
@@ -1302,11 +1321,11 @@ export function createGraphView(container, options = {}) {
   }
 
   async function readLayouts() {
-    const response = await request('/workspace-layouts');
+    const response = await request(scopedPath('/workspace-layouts'));
     if (!response.ok) throw new Error(`布局读取失败：${response.status}`);
     const layouts = await response.json();
     if (!layouts || !['vertical', 'horizontal'].every(direction => layouts[direction] === null || Array.isArray(layouts[direction]))) throw new Error('布局格式不正确');
-    const legacy = layouts.vertical === null && layouts.horizontal === null ? await readArray('/workspace-layout') : null;
+    const legacy = layouts.vertical === null && layouts.horizontal === null ? await readArray(scopedPath('/workspace-layout')) : null;
     return { layouts, legacy };
   }
 
@@ -1335,7 +1354,7 @@ export function createGraphView(container, options = {}) {
     let confirmed = false;
     try {
       try {
-        const response = await request(`/workspace-layouts/${direction}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nodes: payload }) });
+        const response = await request(scopedPath(`/workspace-layouts/${direction}`), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nodes: payload }) });
         confirmed = response.status === 204;
         if (!confirmed) message('位置未能保存，画布保留你的调整；请重新读取或点击保存重试。', true);
       } catch {
@@ -1656,7 +1675,8 @@ export function createGraphView(container, options = {}) {
     }
     for (const card of cards) if (validId(card.id)) {
       const nodeKey = key('note', card.id);
-      nodes.set(nodeKey, { key: nodeKey, kind: 'note', itemId: card.id, parentId: card.chapterId, position: card.id, label: card.question || '未命名笔记', category: card.category, body: parseNoteLinks(card.answer).text });
+      const rich = normalizeRichBody(card.richBody);
+      nodes.set(nodeKey, { key: nodeKey, kind: 'note', itemId: card.id, parentId: card.chapterId, position: card.id, label: card.question || '未命名笔记', category: card.category, body: rich ? richBodyToText(rich) : parseNoteLinks(card.answer).text });
     }
     if (!nodes.size) fitted = false;
     for (const nodeKey of positions.keys()) if (!nodes.has(nodeKey)) positions.delete(nodeKey);
@@ -1673,6 +1693,14 @@ export function createGraphView(container, options = {}) {
   return {
     update,
     focusSearch,
+    async prepareToLeave() {
+      if (saving || mutating || loading) return false;
+      onPointerCancel();
+      if (dirtyPositions.size) await savePositions();
+      if (dirtyPositions.size) { message('当前画布还有未保存的位置，请先重试保存，再切换画布。', true); return false; }
+      rememberGraphPreferences();
+      return true;
+    },
     hasUnsavedChanges() {
       return saving || mutating || dirtyPositions.size > 0 || Boolean(gesture?.type === 'node' && gesture.moved);
     },
@@ -1680,6 +1708,7 @@ export function createGraphView(container, options = {}) {
       if (disposed) return;
       const nextVisible = Boolean(next);
       if (visible === nextVisible) return;
+      if (!nextVisible) rememberGraphPreferences();
       closeContextMenu();
       visible = nextVisible;
       root.hidden = !visible;
@@ -1692,10 +1721,13 @@ export function createGraphView(container, options = {}) {
       clearFeedback();
       ++readSequence;
       loading = false;
+      controls();
     },
     destroy() {
       onPointerCancel();
+      rememberGraphPreferences();
       disposed = true;
+      clearTimeout(preferenceTimer);
       clearTimeout(viewportTimer);
       clearTimeout(inspectionTimer); explorer.destroy();
       stopFoldAnimation();

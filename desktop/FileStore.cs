@@ -56,6 +56,7 @@ namespace StudyReviewDesktop
                     bool changed = false;
                     ApiResponse result = Dispatch(next, method, path, body, ref changed, createdAssets);
                     if (changed) {
+                        if (next.notes.Any(n => n.richBody != null)) next.version = 2;
                         Persist(next);
                         var previous = state;
                         state = next;
@@ -112,7 +113,7 @@ namespace StudyReviewDesktop
                     var contentFolders = new HashSet<long>(selectedFolders);
                     var folders = state.folders.ToDictionary(f => f.id);
                     foreach (var note in selected.OrderBy(n => n.id)) {
-                        snapshot.notes.Add(new Note { id = note.id, question = note.question, answer = note.answer, category = note.category, chapterId = note.chapterId });
+                        snapshot.notes.Add(new Note { id = note.id, question = note.question, answer = note.answer, category = note.category, chapterId = note.chapterId, richBody = note.richBody });
                         var path = new List<string>();
                         for (long? cursor = note.chapterId; cursor.HasValue; cursor = folders[cursor.Value].parentId) { path.Add(folders[cursor.Value].name); selectedFolders.Add(cursor.Value); }
                         path.Reverse(); snapshot.folderPaths[note.id] = path.Count == 0 ? "未归类" : string.Join(" / ", path);
@@ -129,6 +130,13 @@ namespace StudyReviewDesktop
                         byte[] bytes = File.ReadAllBytes(file);
                         if (bytes.Length > CoverLimit) { snapshot.missingCovers.Add(cover.cardId); continue; }
                         snapshot.coverDataUrls[cover.cardId] = "data:" + cover.contentType + ";base64," + Convert.ToBase64String(bytes);
+                    }
+                    foreach (string name in snapshot.notes.SelectMany(n => RichBody.ImageIds(n.richBody)).Distinct(StringComparer.Ordinal)) {
+                        string file = Path.Combine(assets, name);
+                        if (!File.Exists(file)) continue;
+                        byte[] bytes = File.ReadAllBytes(file);
+                        if (bytes.Length > CoverLimit) continue;
+                        snapshot.bodyImageDataUrls[name] = "data:" + (name.EndsWith(".png", StringComparison.Ordinal) ? "image/png" : "image/jpeg") + ";base64," + Convert.ToBase64String(bytes);
                     }
                     return Reply(200, snapshot);
                 } catch (CommandError error) { return Reply(error.Status, new { message = error.Message }); }
@@ -147,12 +155,14 @@ namespace StudyReviewDesktop
             public Dictionary<long, string> folderPaths = new Dictionary<long, string>();
             public Dictionary<long, string> coverDataUrls = new Dictionary<long, string>();
             public HashSet<long> missingCovers = new HashSet<long>();
+            public Dictionary<string, string> bodyImageDataUrls = new Dictionary<string, string>();
         }
 
         sealed class ImportImage { public byte[] bytes; public string contentType; }
-        static Dictionary<long,ImportImage> ValidateImport(ReadingImport.Document document)
+        static Dictionary<long,ImportImage> ValidateImport(ReadingImport.Document document, out Dictionary<string,ImportImage> bodyImages)
         {
-            if (document == null || document.format != "zhiyue-html" || document.version != 1) Fail(400,"不支持此知页数据版本。");
+            bodyImages = new Dictionary<string, ImportImage>(StringComparer.Ordinal);
+            if (document == null || document.format != "zhiyue-html" || (document.version != 1 && document.version != 2)) Fail(400,"不支持此知页数据版本。");
             if (string.IsNullOrWhiteSpace(document.title) || document.title.Length > 500) Fail(400,"知识库标题不能为空或超过 500 字符。");
             if (document.notes == null || document.folders == null || document.relations == null || document.covers == null || document.notes.Count > 10000 || document.folders.Count > 10000 || document.relations.Count > 10000 || document.covers.Count > 10000) Fail(400,"导入列表无效或超过 10000 项。");
             if (document.notes.Any(n=>n==null||n.id<=0||n.id>9007199254740991L) || document.folders.Any(f=>f==null||f.id<=0||f.id>9007199254740991L)) Fail(400,"导入编号无效。");
@@ -165,7 +175,7 @@ namespace StudyReviewDesktop
                     parent=folders[parent.Value].parentId;
                 }
             }
-            var imported=NewWorkspace();imported.notes=document.notes;imported.folders=document.folders;imported.relations=document.relations;
+            var imported=NewWorkspace();imported.version=document.version;imported.notes=document.notes;imported.folders=document.folders;imported.relations=document.relations;
             imported.nextIds.note=document.notes.Select(n=>n.id).DefaultIfEmpty(0).Max()+1;
             imported.nextIds.folder=document.folders.Select(f=>f.id).DefaultIfEmpty(0).Max()+1;
             try { ValidateLoaded(imported); } catch(InvalidDataException error) { Fail(400,error.Message); }
@@ -175,12 +185,22 @@ namespace StudyReviewDesktop
                 if(cover==null||!ids.Contains(cover.noteId)||images.ContainsKey(cover.noteId)||cover.dataUrl==null) Fail(400,"封面引用缺失、重复或无效。");
                 byte[] bytes=DecodeCover(cover.dataUrl,out string type);images.Add(cover.noteId,new ImportImage{bytes=bytes,contentType=type});
             }
+            var bodyAssets = document.bodyImages ?? new List<ReadingImport.BodyImage>();
+            if (bodyAssets.Count > 10000 || (document.version == 1 && bodyAssets.Count != 0)) Fail(400, "正文图片列表无效或版本不支持。");
+            var referenced = new HashSet<string>(document.notes.SelectMany(n => RichBody.ImageIds(n.richBody)), StringComparer.Ordinal);
+            foreach (var image in bodyAssets) {
+                if (image == null || !RichBody.IsImageId(image.id) || bodyImages.ContainsKey(image.id) || !referenced.Contains(image.id) || image.dataUrl == null) Fail(400, "正文图片引用缺失、重复或无效。");
+                byte[] bytes = DecodeCover(image.dataUrl, out string type);
+                if (image.id.EndsWith(".png", StringComparison.Ordinal) != (type == "image/png")) Fail(400, "正文图片扩展名与格式不一致。");
+                bodyImages.Add(image.id, new ImportImage { bytes = bytes, contentType = type });
+            }
+            foreach (string name in referenced) if (!bodyImages.ContainsKey(name)) Fail(400, "导入内容缺少正文图片，请重新导出完整文件。");
             return images;
         }
 
         public ApiResponse ValidateReadingImport(ReadingImport.Document document)
         {
-            try { ValidateImport(document); return Reply(200); }
+            try { ValidateImport(document, out _); return Reply(200); }
             catch(CommandError error) { return Reply(error.Status,new{message=error.Message}); }
         }
 
@@ -189,7 +209,7 @@ namespace StudyReviewDesktop
             lock(gate) {
                 var createdAssets=new List<string>();
                 try {
-                    var images=ValidateImport(document);
+                    var images=ValidateImport(document, out var bodyImages);
                     var next=json.Deserialize<Workspace>(json.Serialize(state));
                     string title=document.title.Trim();if(title.Length>100)title=title.Substring(0,char.IsHighSurrogate(title[99])?99:100);
                     long rootId=Allocate(ref next.nextIds.folder);
@@ -199,12 +219,14 @@ namespace StudyReviewDesktop
                     var folderIds=new Dictionary<long,long>();var noteIds=new Dictionary<long,long>();
                     foreach(var folder in document.folders)folderIds.Add(folder.id,Allocate(ref next.nextIds.folder));
                     foreach(var note in document.notes)noteIds.Add(note.id,Allocate(ref next.nextIds.note));
+                    var bodyImageIds = bodyImages.ToDictionary(image => image.Key, image => "body-" + Guid.NewGuid().ToString("N") + (image.Value.contentType == "image/png" ? ".png" : ".jpg"), StringComparer.Ordinal);
                     if(rootId>9007199254740991L||folderIds.Values.Any(id=>id>9007199254740991L)||noteIds.Values.Any(id=>id>9007199254740991L))Fail(409,"知识库编号已超出界面支持范围，无法安全导入。");
                     foreach(var folder in document.folders)next.folders.Add(new Folder{id=folderIds[folder.id],parentId=folder.parentId.HasValue?folderIds[folder.parentId.Value]:rootId,name=folder.name,description=folder.description,position=folder.position});
                     foreach(var note in document.notes) {
-                        string answer=ReadingImport.MapLinks(note.answer,noteIds);
+                        string richBody = RichBody.MapReferences(note.richBody, noteIds, bodyImageIds);
+                        string answer=richBody == null ? ReadingImport.MapLinks(note.answer,noteIds) : RichBody.ToAnswer(richBody);
                         if(Encoding.UTF8.GetByteCount(answer)>NoteBodyLimit)Fail(400,"重映射链接后正文超过 1 MiB，请先拆分该笔记。");
-                        next.notes.Add(new Note{id=noteIds[note.id],chapterId=note.chapterId.HasValue?folderIds[note.chapterId.Value]:rootId,question=note.question,answer=answer,category=note.category});
+                        next.notes.Add(new Note{id=noteIds[note.id],chapterId=note.chapterId.HasValue?folderIds[note.chapterId.Value]:rootId,question=note.question,answer=answer,category=note.category,richBody=richBody});
                     }
                     foreach(var relation in document.relations) {
                         long a=noteIds[relation.sourceId],b=noteIds[relation.targetId];
@@ -215,6 +237,11 @@ namespace StudyReviewDesktop
                         createdAssets.Add(path);WriteFile(path,image.Value.bytes);
                         next.covers.Add(new Cover{cardId=noteIds[image.Key],file=name,contentType=image.Value.contentType});
                     }
+                    foreach (var image in bodyImages) {
+                        string path = Path.Combine(assets, bodyImageIds[image.Key]);
+                        createdAssets.Add(path); WriteFile(path, image.Value.bytes);
+                    }
+                    if (next.notes.Any(n => n.richBody != null)) next.version = 2;
                     ValidateLoaded(next);Persist(next);state=next;
                     return Reply(201,new{folderId=rootId,noteCount=document.notes.Count,folderCount=document.folders.Count+1,relationCount=document.relations.Count});
                 } catch(CommandError error) { foreach(string file in createdAssets)TryDelete(file);return Reply(error.Status,new{message=error.Message}); }
@@ -240,16 +267,28 @@ namespace StudyReviewDesktop
                 if (method == "GET") return ReadEditorDraft();
                 if (method == "PUT") {
                     EditorDraft draft = DraftFields(Fields(body));
+                    EnsureBodyImages(draft.richBody);
                     draft.savedAt = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
                     PersistEditorDraft(draft);
+                    if (draft.richBody != null && next.version < 2) { next.version = 2; changed = true; }
                     return Reply(200, draft);
                 }
                 if (method == "DELETE") { File.Delete(draftFile); return Reply(204); }
             }
+            if (route == "/body-images" && method == "POST") {
+                var input = Fields(body);
+                if (!input.TryGetValue("dataUrl", out object raw) || !(raw is string)) Fail(400, "请提供 PNG 或 JPEG 图片。");
+                byte[] bytes = DecodeCover((string)raw, out string contentType);
+                string name = "body-" + Guid.NewGuid().ToString("N") + (contentType == "image/png" ? ".png" : ".jpg");
+                string pathName = Path.Combine(assets, name);
+                createdAssets.Add(pathName); WriteFile(pathName, bytes);
+                // Keep body assets, including uploads in recoverable drafts and backup generations.
+                return Reply(201, new { id = name });
+            }
             if (route == "/cards" && method == "GET") return Reply(200, next.notes.OrderBy(n => n.id).ToList());
             if (route == "/cards" && method == "POST") {
                 var input = Fields(body); ValidateNote(input);
-                var note = new Note { id = Allocate(ref next.nextIds.note), question = (string)input["question"], answer = (string)input["answer"], category = (string)input["category"] };
+                var note = new Note { id = Allocate(ref next.nextIds.note), question = (string)input["question"], answer = (string)input["answer"], category = (string)input["category"], richBody = (string)input["richBody"] };
                 next.notes.Add(note); changed = true; return Reply(201, note);
             }
             if ((route == "/cards/search" || route == "/cards/by-category") && method == "GET") {
@@ -313,14 +352,17 @@ namespace StudyReviewDesktop
                 changed = true; return Reply(200, moving);
             }
             if (route == "/note-relations" && method == "GET") return Reply(200, next.relations.OrderBy(r => r.sourceId).ThenBy(r => r.targetId).ToList());
-            if (route == "/workspace-layouts" && method == "GET") return Reply(200, new {
-                vertical = SortedPositions(next.graphLayouts?.vertical), horizontal = SortedPositions(next.graphLayouts?.horizontal)
-            });
-            if (route == "/workspace-layout" && method == "GET") return Reply(200, next.layout.OrderBy(n => n.kind, StringComparer.Ordinal).ThenBy(n => n.itemId).ToList());
+            if ((route == "/workspace-layouts" || route == "/workspace-layout") && method == "GET") {
+                CanvasScope scope = ResolveCanvasScope(next, query["scope"]);
+                GraphLayouts layouts = ReadCanvasLayouts(next, scope);
+                if (route == "/workspace-layout") return Reply(200, SortedPositions(layouts.legacy));
+                return Reply(200, new { vertical = SortedPositions(layouts.vertical), horizontal = SortedPositions(layouts.horizontal) });
+            }
             bool directionalLayout = parts.Length == 2 && parts[0] == "workspace-layouts";
             if ((route == "/workspace-layout" || directionalLayout) && method == "PUT") {
                 string direction = directionalLayout ? parts[1] : null;
                 if (directionalLayout && direction != "vertical" && direction != "horizontal") Fail(400, "布局方向必须是 vertical 或 horizontal");
+                CanvasScope scope = ResolveCanvasScope(next, query["scope"]);
                 var input = Fields(body);
                 if (!input.TryGetValue("nodes", out object raw) || !(raw is object[])) Fail(400, "nodes 必须是数组");
                 var nodes = new List<Position>(); var keys = new HashSet<string>();
@@ -331,16 +373,30 @@ namespace StudyReviewDesktop
                     if (!keys.Add(kind + ":" + id)) Fail(400, "同一批坐标不能重复节点");
                     nodes.Add(new Position { kind = kind, itemId = id, x = Coordinate(fields, "x"), y = Coordinate(fields, "y") });
                 }
-                foreach (Position node in nodes) { if (node.kind == "note") FindNote(next, node.itemId); else FindFolder(next, node.itemId); }
+                foreach (Position node in nodes) {
+                    if (node.kind == "note") FindNote(next, node.itemId); else FindFolder(next, node.itemId);
+                    if (!scope.Contains(node)) Fail(400, "节点不属于当前关系画布");
+                }
+                // Freeze each existing library before a global edit can change its inherited coordinates.
+                changed = SeedCanvasLayouts(next) || changed;
                 List<Position> positions = next.layout;
+                GraphLayouts target = next.graphLayouts;
+                if (scope.key != "all") {
+                    if (!next.canvasLayouts.TryGetValue(scope.key, out target)) {
+                        target = ReadCanvasLayouts(next, scope);
+                        next.canvasLayouts.Add(scope.key, target); changed = true;
+                    }
+                    positions = target.legacy;
+                } else if (directionalLayout && target == null) target = next.graphLayouts = new GraphLayouts();
                 if (directionalLayout) {
-                    if (next.graphLayouts == null) next.graphLayouts = new GraphLayouts();
-                    positions = direction == "vertical" ? next.graphLayouts.vertical : next.graphLayouts.horizontal;
+                    positions = direction == "vertical" ? target.vertical : target.horizontal;
                     if (positions == null) {
                         positions = new List<Position>();
-                        if (direction == "vertical") next.graphLayouts.vertical = positions; else next.graphLayouts.horizontal = positions;
+                        if (direction == "vertical") target.vertical = positions; else target.horizontal = positions;
                         changed = true;
                     }
+                } else if (positions == null) {
+                    positions = target.legacy = new List<Position>(); changed = true;
                 }
                 foreach (Position node in nodes) { positions.RemoveAll(n => n.kind == node.kind && n.itemId == node.itemId); positions.Add(node); }
                 changed = changed || nodes.Count > 0; return Reply(204);
@@ -351,8 +407,8 @@ namespace StudyReviewDesktop
                 if (parts.Length == 2) {
                     if (method == "GET") return Reply(200, note);
                     if (method == "PUT") {
-                        var input = Fields(body); ValidateNote(input);
-                        note.question = (string)input["question"]; note.answer = (string)input["answer"]; note.category = (string)input["category"];
+                        var input = Fields(body); ValidateNote(input, note);
+                        note.question = (string)input["question"]; note.answer = (string)input["answer"]; note.category = (string)input["category"]; note.richBody = (string)input["richBody"];
                         changed = true; return Reply(200, note);
                     }
                     if (method == "DELETE") {
@@ -442,9 +498,12 @@ namespace StudyReviewDesktop
         {
             if (!fields.TryGetValue("baseline", out object baseline) || (baseline != null && (!(baseline is string) || ((string)baseline).Length > DraftBaselineLimit)))
                 Fail(400, "baseline 必须是字符串或 null，且不能超出长度限制");
+            string richBody = RichField(fields);
+            string answer = richBody == null ? DraftText(fields, "answer", DraftBodyLimit) : RichBody.ToAnswer(richBody);
+            if (answer.Length > DraftBodyLimit) Fail(400, "草稿正文超出长度限制，请拆分后继续编辑。");
             return new EditorDraft {
                 noteId = OptionalId(fields, "noteId", true), folderId = OptionalId(fields, "folderId", true),
-                question = DraftText(fields, "question", 500), answer = DraftText(fields, "answer", DraftBodyLimit),
+                question = DraftText(fields, "question", 500), answer = answer, richBody = richBody,
                 category = DraftText(fields, "category", 100), baseline = (string)baseline
             };
         }
@@ -488,9 +547,24 @@ namespace StudyReviewDesktop
             if (!(raw is string text) || text.Length > max) Fail(400, key + " 必须是文本且不能超出长度限制");
             return (string)raw;
         }
-        static void ValidateNote(Dictionary<string, object> input)
+        static string RichField(Dictionary<string, object> input)
+        {
+            if (!input.TryGetValue("richBody", out object raw) || raw == null) return null;
+            if (!(raw is string)) Fail(400, "richBody 必须是字符串或 null。");
+            try { return RichBody.Normalize((string)raw); }
+            catch (InvalidDataException error) { Fail(400, error.Message); return null; }
+        }
+        void EnsureBodyImages(string richBody)
+        {
+            foreach (string name in RichBody.ImageIds(richBody)) if (!File.Exists(Path.Combine(assets, name))) Fail(400, "正文图片文件缺失，请重新插入图片后保存；编辑内容仍保留在窗口中。");
+        }
+        void ValidateNote(Dictionary<string, object> input, Note existing = null)
         {
             Text(input, "question", 500); Text(input, "category", 100);
+            string richBody = RichField(input);
+            if (!input.ContainsKey("richBody") && existing?.richBody != null && input.TryGetValue("answer", out object original) && original is string originalAnswer && originalAnswer == existing.answer) richBody = existing.richBody;
+            if (richBody != null) { EnsureBodyImages(richBody); input["answer"] = RichBody.ToAnswer(richBody); }
+            input["richBody"] = richBody;
             string answer = Text(input, "answer", int.MaxValue);
             int bytes = Encoding.UTF8.GetByteCount(answer);
             if (bytes > NoteBodyLimit) Fail(400, "正文超过 1 MiB 上限，多出 " + (bytes - NoteBodyLimit).ToString("N0", CultureInfo.InvariantCulture) + " 字节，请拆分为多篇笔记后保存。");
@@ -520,13 +594,13 @@ namespace StudyReviewDesktop
         {
             string png = "data:image/png;base64,", jpeg = "data:image/jpeg;base64,";
             string prefix = dataUrl.StartsWith(png, StringComparison.Ordinal) ? png : dataUrl.StartsWith(jpeg, StringComparison.Ordinal) ? jpeg : null;
-            if (prefix == null) Fail(400, "封面仅支持 PNG 或 JPEG");
+            if (prefix == null) Fail(400, "图片仅支持 PNG 或 JPEG");
             contentType = prefix == png ? "image/png" : "image/jpeg";
-            if (dataUrl.Length - prefix.Length > ((CoverLimit + 2L) / 3) * 4) Fail(413, "封面不能超过 5 MiB");
+            if (dataUrl.Length - prefix.Length > ((CoverLimit + 2L) / 3) * 4) Fail(413, "图片不能超过 5 MiB");
             byte[] bytes;
             try { bytes = Convert.FromBase64String(dataUrl.Substring(prefix.Length)); }
             catch (FormatException) { Fail(400, "图片编码无效"); return null; }
-            if (bytes.Length > CoverLimit) Fail(413, "封面不能超过 5 MiB");
+            if (bytes.Length > CoverLimit) Fail(413, "图片不能超过 5 MiB");
             try {
                 using (var stream = new MemoryStream(bytes)) using (var image = Image.FromStream(stream, false, true)) {
                     Guid expected = prefix == png ? ImageFormat.Png.Guid : ImageFormat.Jpeg.Guid;
@@ -540,12 +614,64 @@ namespace StudyReviewDesktop
         }
 
         static List<Position> SortedPositions(List<Position> positions) => positions?.OrderBy(p => p.kind, StringComparer.Ordinal).ThenBy(p => p.itemId).ToList();
+        sealed class CanvasScope
+        {
+            public string key;
+            public HashSet<long> notes, folders;
+            public bool Contains(Position position) => key == "all" || (position.kind == "note" ? notes.Contains(position.itemId) : folders.Contains(position.itemId));
+        }
+        static CanvasScope ResolveCanvasScope(Workspace data, string value)
+        {
+            if (value == null || value == "all") return new CanvasScope { key = "all" };
+            var scope = new CanvasScope { key = value, notes = new HashSet<long>(), folders = new HashSet<long>() };
+            if (value == "unfiled") scope.notes.UnionWith(data.notes.Where(n => !n.chapterId.HasValue).Select(n => n.id));
+            else {
+                if (!value.StartsWith("folder:", StringComparison.Ordinal)) Fail(400, "画布范围必须是 all、unfiled 或 folder:编号");
+                long id = RouteId(value.Substring(7)); FindFolder(data, id);
+                scope.key = "folder:" + id.ToString(CultureInfo.InvariantCulture);
+                var children = data.folders.Where(f => f.parentId.HasValue).ToLookup(f => f.parentId.Value);
+                var pending = new Queue<long>(); pending.Enqueue(id);
+                while (pending.Count > 0) {
+                    long current = pending.Dequeue(); scope.folders.Add(current);
+                    foreach (Folder child in children[current]) pending.Enqueue(child.id);
+                }
+                scope.notes.UnionWith(data.notes.Where(n => n.chapterId.HasValue && scope.folders.Contains(n.chapterId.Value)).Select(n => n.id));
+            }
+            return scope;
+        }
+        static List<Position> FilterCanvasPositions(List<Position> positions, CanvasScope scope) => positions?.Where(scope.Contains)
+            .Select(p => new Position { kind = p.kind, itemId = p.itemId, x = p.x, y = p.y }).ToList();
+        static GraphLayouts ReadCanvasLayouts(Workspace data, CanvasScope scope)
+        {
+            GraphLayouts source = data.graphLayouts;
+            List<Position> legacy = data.layout;
+            if (scope.key != "all" && data.canvasLayouts != null && data.canvasLayouts.TryGetValue(scope.key, out GraphLayouts saved)) {
+                source = saved; legacy = saved.legacy ?? new List<Position>();
+            }
+            return new GraphLayouts { vertical = FilterCanvasPositions(source?.vertical, scope), horizontal = FilterCanvasPositions(source?.horizontal, scope), legacy = FilterCanvasPositions(legacy, scope) };
+        }
+        static bool SeedCanvasLayouts(Workspace data)
+        {
+            if (data.canvasLayouts == null) data.canvasLayouts = new Dictionary<string, GraphLayouts>();
+            bool added = false;
+            foreach (string key in data.folders.Where(f => !f.parentId.HasValue).Select(f => "folder:" + f.id.ToString(CultureInfo.InvariantCulture)).Concat(new[] { "unfiled" })) {
+                if (data.canvasLayouts.ContainsKey(key)) continue;
+                data.canvasLayouts.Add(key, ReadCanvasLayouts(data, ResolveCanvasScope(data, key))); added = true;
+            }
+            return added;
+        }
         static void RemovePositions(Workspace data, string kind, long id)
         {
             Predicate<Position> matches = p => p.kind == kind && p.itemId == id;
             data.layout.RemoveAll(matches);
             data.graphLayouts?.vertical?.RemoveAll(matches);
             data.graphLayouts?.horizontal?.RemoveAll(matches);
+            if (data.canvasLayouts != null) {
+                if (kind == "folder") data.canvasLayouts.Remove("folder:" + id.ToString(CultureInfo.InvariantCulture));
+                foreach (GraphLayouts layouts in data.canvasLayouts.Values) {
+                    layouts.vertical?.RemoveAll(matches); layouts.horizontal?.RemoveAll(matches); layouts.legacy?.RemoveAll(matches);
+                }
+            }
         }
         static void ValidatePositions(List<Position> positions, HashSet<long> notes, HashSet<long> folders, Action<bool> need)
         {
@@ -559,7 +685,10 @@ namespace StudyReviewDesktop
         static void ValidateLoaded(Workspace data)
         {
             Action<bool> need = condition => { if (!condition) throw new InvalidDataException("知识库结构或引用无效"); };
-            need(data != null && data.version == 1 && data.notes != null && data.folders != null && data.reviews != null && data.relations != null && data.layout != null && data.covers != null && data.nextIds != null);
+            need(data != null && (data.version == 1 || data.version == 2) && data.notes != null && data.folders != null && data.reviews != null && data.relations != null && data.layout != null && data.covers != null && data.nextIds != null);
+            foreach (Note note in data.notes) if (note?.richBody != null) {
+                need(data.version >= 2); note.richBody = RichBody.Normalize(note.richBody); note.answer = RichBody.ToAnswer(note.richBody);
+            }
             need(data.notes.All(n => n != null && n.id > 0 && !string.IsNullOrWhiteSpace(n.question) && n.question.Length <= 500 && !string.IsNullOrWhiteSpace(n.answer) && Encoding.UTF8.GetByteCount(n.answer) <= NoteBodyLimit && !string.IsNullOrWhiteSpace(n.category) && n.category.Length <= 100));
             need(data.folders.All(f => f != null && f.id > 0 && !string.IsNullOrWhiteSpace(f.name) && f.name.Length <= 100 && (f.description == null || f.description.Length <= 1000) && f.position > 0));
             need(data.reviews.All(r => r != null && r.id > 0 && DateTime.TryParseExact(r.reviewedAt, "yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out _)));
@@ -577,16 +706,26 @@ namespace StudyReviewDesktop
             ValidatePositions(data.layout, notes, folders, need);
             if (data.graphLayouts?.vertical != null) ValidatePositions(data.graphLayouts.vertical, notes, folders, need);
             if (data.graphLayouts?.horizontal != null) ValidatePositions(data.graphLayouts.horizontal, notes, folders, need);
+            if (data.canvasLayouts != null) foreach (var canvas in data.canvasLayouts) {
+                long id;
+                need(canvas.Key == "unfiled" || (canvas.Key.StartsWith("folder:", StringComparison.Ordinal)
+                    && long.TryParse(canvas.Key.Substring(7), NumberStyles.None, CultureInfo.InvariantCulture, out id)
+                    && folders.Contains(id) && canvas.Key == "folder:" + id.ToString(CultureInfo.InvariantCulture)));
+                need(canvas.Value != null);
+                if (canvas.Value.vertical != null) ValidatePositions(canvas.Value.vertical, notes, folders, need);
+                if (canvas.Value.horizontal != null) ValidatePositions(canvas.Value.horizontal, notes, folders, need);
+                if (canvas.Value.legacy != null) ValidatePositions(canvas.Value.legacy, notes, folders, need);
+            }
             need(data.covers.All(c => c != null && notes.Contains(c.cardId) && (c.contentType == "image/png" || c.contentType == "image/jpeg") && c.file != null && Regex.IsMatch(c.file, "^[a-f0-9]{32}\\.(png|jpg)$")));
             need(data.covers.Select(c => c.cardId).Distinct().Count() == data.covers.Count);
         }
 
         class CommandError : Exception { public int Status; public CommandError(int status, string message) : base(message) { Status = status; } }
-        public class Workspace { public int version; public List<Note> notes; public List<Folder> folders; public List<Review> reviews; public List<Relation> relations; public List<Position> layout; public GraphLayouts graphLayouts; public List<Cover> covers; public NextIds nextIds; }
-        public class GraphLayouts { public List<Position> vertical; public List<Position> horizontal; }
+        public class Workspace { public int version; public List<Note> notes; public List<Folder> folders; public List<Review> reviews; public List<Relation> relations; public List<Position> layout; public GraphLayouts graphLayouts; public Dictionary<string, GraphLayouts> canvasLayouts; public List<Cover> covers; public NextIds nextIds; }
+        public class GraphLayouts { public List<Position> vertical; public List<Position> horizontal; public List<Position> legacy; }
         public class NextIds { public long note; public long folder; public long review; }
-        public class Note { public long id; public string question; public string answer; public string category; public long? chapterId; }
-        public class EditorDraft { public long? noteId; public long? folderId; public string question; public string answer; public string category; public string baseline; public string savedAt; }
+        public class Note { public long id; public string question; public string answer; public string category; public long? chapterId; public string richBody; }
+        public class EditorDraft { public long? noteId; public long? folderId; public string question; public string answer; public string category; public string baseline; public string savedAt; public string richBody; }
         public class Folder { public long id; public long? parentId; public string name; public string description; public int position; }
         public class Review { public long id; public long cardId; public bool remembered; public string reviewedAt; }
         public class Relation { public long sourceId; public long targetId; }

@@ -7,25 +7,35 @@ export function createEditorDrafts(actions) {
   let queue = Promise.resolve();
   const button = document.createElement('button');
   button.id = 'recover-draft'; button.className = 'folder-shortcut'; button.type = 'button';
-  button.textContent = '↺ 恢复文字草稿'; button.hidden = true;
+  button.textContent = '↺ 恢复正文草稿'; button.hidden = true;
   document.querySelector('.folder-section-heading').before(button);
   const dialog = document.createElement('dialog');
   dialog.id = 'draft-dialog'; dialog.className = 'small-dialog';
   dialog.setAttribute('aria-labelledby', 'draft-heading');
-  dialog.innerHTML = '<div class="dialog-heading"><h2 id="draft-heading">未保存的文字草稿</h2><button id="close-draft" class="icon-button" type="button" aria-label="稍后处理草稿">×</button></div><p id="draft-description" class="muted"></p><p class="muted">恢复后仍需点击保存。未保存的封面图片需要重新选择。</p><p id="draft-error" class="form-message" role="status"></p><div class="dialog-actions"><button id="discard-draft" class="quiet-button danger" type="button">丢弃草稿</button><button id="use-saved-note" class="secondary-button" type="button" hidden>使用已保存笔记</button><button id="restore-draft" class="primary-button" type="button">恢复草稿</button></div>';
+  dialog.innerHTML = '<div class="dialog-heading"><h2 id="draft-heading">未保存的正文草稿</h2><button id="close-draft" class="icon-button" type="button" aria-label="稍后处理草稿">×</button></div><p id="draft-description" class="muted"></p><p class="muted">草稿包含文字、格式和正文图片；恢复后仍需点击保存。未保存的封面图片需要重新选择。</p><p id="draft-error" class="form-message" role="status"></p><div class="dialog-actions"><button id="discard-draft" class="quiet-button danger" type="button">丢弃草稿</button><button id="use-saved-note" class="secondary-button" type="button" hidden>使用已保存笔记</button><button id="restore-draft" class="primary-button" type="button">恢复草稿</button></div>';
   document.body.append(dialog);
   function refresh() { button.hidden = Boolean(actions.getEditor()) || !(stored || unreadable); }
   function enqueue(method, body) {
     const operation = queue.then(async () => {
       const response = await request('/editor-draft', { method, body });
-      if (!response.ok) throw new Error('文字草稿未能保存或清理，请保留当前内容后重试。');
+      if (!response.ok) throw new Error('正文草稿未能保存或清理，请保留当前内容后重试。');
       return response.status === 204 ? null : response.json();
     });
     queue = operation.catch(() => {});
     return operation;
   }
   function snapshot(editor) {
-    return { noteId: editor.id, folderId: editor.targetFolder, ...actions.getValues(), baseline: editor.baseline };
+    return { noteId: editor.id, folderId: editor.targetFolder, ...contentValues(actions.getValues()), baseline: editor.baseline };
+  }
+  function contentValues(values) {
+    return { question: values.question, answer: values.answer, category: values.category, richBody: values.richBody ?? null };
+  }
+  function sameContent(left, right) {
+    return Boolean(left && right) && JSON.stringify(contentValues(left)) === JSON.stringify(contentValues(right));
+  }
+  function matchesBaseline(values, baseline) {
+    try { return sameContent(values, JSON.parse(baseline)); }
+    catch { return false; }
   }
   async function clear() {
     clearTimeout(timer); timer = null;
@@ -38,10 +48,10 @@ export function createEditorDrafts(actions) {
     if (!editor || !ready) return true;
     const values = actions.getValues(), data = snapshot(editor);
     try {
-      if (JSON.stringify(values) === editor.baseline) await clear();
+      if (matchesBaseline(values, editor.baseline)) await clear();
       else { stored = await enqueue('PUT', data); refresh(); }
-      if (actions.getEditor() === editor && JSON.stringify(actions.getValues()) === JSON.stringify(values) && !actions.isBusy()) {
-        actions.status(stored ? '文字草稿已保留 · Ctrl+S 正式保存' : '文字与已保存内容一致。');
+      if (actions.getEditor() === editor && sameContent(actions.getValues(), values) && !actions.isBusy()) {
+        actions.status(stored ? '正文草稿已保留 · Ctrl+S 正式保存' : '正文与已保存内容一致。');
       }
       return true;
     } catch (error) {
@@ -51,7 +61,7 @@ export function createEditorDrafts(actions) {
   }
   function changed() {
     if (!actions.getEditor()) return;
-    actions.status('文字尚未正式保存 · 正在保留草稿…');
+    actions.status('正文尚未正式保存 · 正在保留草稿…');
     // A bounded delay also saves during continuous typing, rather than waiting for typing to stop.
     if (!timer) timer = setTimeout(flush, 600);
   }
@@ -60,8 +70,8 @@ export function createEditorDrafts(actions) {
     const match = savedMatch();
     $('draft-description').textContent = unreadable
       ? '草稿文件暂时无法读取，原文件已保留。可以稍后再试；丢弃草稿不会删除已保存的笔记。'
-      : `「${stored?.question || '未命名笔记'}」有一份未正式保存的文字，可恢复继续编辑，或丢弃草稿。`;
-    if (match) $('draft-description').textContent = `笔记 #${match.id} 已保存了与草稿相同的文字。可以使用已有笔记并清理草稿；仅在需要另一篇副本时选择“恢复为副本”。`;
+      : `「${stored?.question || '未命名笔记'}」有一份未正式保存的正文，可恢复继续编辑，或丢弃草稿。`;
+    if (match) $('draft-description').textContent = `笔记 #${match.id} 已保存了与草稿相同的内容和格式。可以使用已有笔记并清理草稿；仅在需要另一篇副本时选择“恢复为副本”。`;
     $('use-saved-note').hidden = !match;
     $('restore-draft').textContent = match ? '恢复为副本' : '恢复草稿';
     $('draft-error').textContent = '';
@@ -70,7 +80,7 @@ export function createEditorDrafts(actions) {
   }
   function savedMatch() {
     if (!stored || stored.noteId) return null;
-    return actions.getCards().find(card => ['question', 'answer', 'category'].every(key => card[key] === stored[key]));
+    return actions.getCards().find(card => sameContent(card, stored));
   }
   function allowOpen() {
     if (recovering || actions.getEditor()) return true;
@@ -98,8 +108,7 @@ export function createEditorDrafts(actions) {
     if (!stored || recovering) return;
     const draft = stored;
     const card = actions.getCards().find(card => card.id === draft.noteId);
-    const sameOriginal = card && (JSON.stringify({ question: card.question, answer: card.answer, category: card.category }) === draft.baseline
-      || ['question', 'answer', 'category'].every(key => card[key] === draft[key]));
+    const sameOriginal = card && (matchesBaseline(card, draft.baseline) || sameContent(card, draft));
     const folderId = actions.getFolders().some(folder => folder.id === draft.folderId) ? draft.folderId : null;
     recovering = true; dialog.close();
     try {

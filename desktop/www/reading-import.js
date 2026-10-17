@@ -12,6 +12,8 @@ export function createReadingImport({ isBusy, notify, onImported }) {
   dialog.setAttribute('aria-labelledby', 'reading-import-heading');
   dialog.innerHTML = '<div class="reading-import-layout"><div class="dialog-heading"><h2 id="reading-import-heading">导入知页笔记</h2><button id="close-reading-import" class="icon-button" type="button" aria-label="关闭导入窗口">×</button></div><div class="reading-import-content"><p class="reading-import-description">仅支持新版知页导出的 HTML；导入为新文件夹，不覆盖现有笔记。</p><button id="choose-reading-import" class="secondary-button" type="button">选择 HTML 文件</button><section id="reading-import-preview" class="reading-import-preview" aria-label="导入预览" hidden><dl><dt>文件</dt><dd id="reading-import-file"></dd><dt>标题</dt><dd id="reading-import-title"></dd></dl><ul class="reading-import-counts"><li id="reading-import-notes"></li><li id="reading-import-folders"></li><li id="reading-import-relations"></li><li id="reading-import-covers"></li></ul></section><p id="reading-import-message" class="reading-import-message" role="status" hidden></p></div><div class="dialog-actions"><button id="cancel-reading-import" class="quiet-button" type="button">取消</button><button id="confirm-reading-import" class="primary-button" type="button" disabled>确认导入</button></div></div>';
   document.body.append(dialog);
+  const bodyImages = document.createElement('li');
+  dialog.querySelector('.reading-import-counts').append(bodyImages);
   const $ = id => dialog.querySelector(`#${id}`);
   const choose = $('choose-reading-import'), confirm = $('confirm-reading-import');
   let pending = '', preview = null, token = null, uncertain = false, previousFocus = null;
@@ -75,6 +77,7 @@ export function createReadingImport({ isBusy, notify, onImported }) {
       $('reading-import-folders').textContent = `${result.folderCount} 个文件夹`;
       $('reading-import-relations').textContent = `${result.relationCount} 条关联`;
       $('reading-import-covers').textContent = `${result.coverCount} 张封面`;
+      bodyImages.textContent = `${result.bodyImageCount || 0} 张正文图片`;
       $('reading-import-preview').hidden = false;
       status('预览已就绪，确认后才会追加到知识库。');
     } catch (error) { status(error.message || '读取文件失败，请重新选择。', true); }

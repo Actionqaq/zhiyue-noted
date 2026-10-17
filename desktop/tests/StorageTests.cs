@@ -282,6 +282,110 @@ class StorageTests
         }
         File.WriteAllText(file, clean);
     }
+    static FileStore.Position Position(string kind, long id, double x) => new FileStore.Position { kind = kind, itemId = id, x = x, y = x + 1 };
+    static string LayoutBatch(params FileStore.Position[] nodes) => Json.Serialize(new { nodes = nodes });
+    static void ScopedLayoutTests(string root)
+    {
+        var s = new FileStore(root);
+        string file = Path.Combine(root, "workspace.json");
+        long a = Folder(s, "Library A"), b = Folder(s, "Library B"), child = Folder(s, "Child", a);
+        long first = Note(s, "A note"), nested = Note(s, "Nested A note"), second = Note(s, "B note"), loose = Note(s, "Unfiled note");
+        Send(s, "PUT", "/cards/" + first + "/chapter", Json.Serialize(new { chapterId = a }), 200);
+        Send(s, "PUT", "/cards/" + nested + "/chapter", Json.Serialize(new { chapterId = child }), 200);
+        Send(s, "PUT", "/cards/" + second + "/chapter", Json.Serialize(new { chapterId = b }), 200);
+        string batch = LayoutBatch(Position("folder", a, 10), Position("folder", b, 20), Position("folder", child, 30),
+            Position("note", first, 40), Position("note", nested, 50), Position("note", second, 60), Position("note", loose, 70));
+        Send(s, "PUT", "/workspace-layout", batch, 204);
+        Send(s, "PUT", "/workspace-layouts/vertical", batch, 204);
+        Send(s, "PUT", "/workspace-layouts/horizontal", LayoutBatch(Position("note", first, 400), Position("note", second, 600)), 204);
+        // Simulate an existing release, which has global positions but no scoped snapshots.
+        var old = (Dictionary<string, object>)Body(File.ReadAllText(file)); old.Remove("canvasLayouts");
+        File.WriteAllText(file, Json.Serialize(old)); s = new FileStore(root);
+        string scopeA = "?scope=folder%3A" + a, scopeB = "?scope=folder:" + b;
+        string originalA = Send(s, "GET", "/workspace-layouts" + scopeA, null, 200);
+        string originalB = Send(s, "GET", "/workspace-layouts" + scopeB, null, 200);
+        string originalUnfiled = Send(s, "GET", "/workspace-layouts?scope=unfiled", null, 200);
+        var inherited = Json.Deserialize<FileStore.GraphLayouts>(originalA);
+        Check(inherited.vertical.Count == 4 && inherited.vertical.All(p => p.kind == "folder" ? p.itemId == a || p.itemId == child : p.itemId == first || p.itemId == nested), "Folder canvas includes its root, descendants and only their notes");
+        Check(Json.Deserialize<FileStore.GraphLayouts>(originalUnfiled).vertical.Single().itemId == loose, "Unfiled canvas contains only unfiled notes");
+        string legacyA = Send(s, "GET", "/workspace-layout" + scopeA, null, 200);
+        Check(File.ReadAllText(file) == Json.Serialize(old), "Reading missing scoped layouts does not migrate the workspace");
+        string global = Send(s, "GET", "/workspace-layouts", null, 200), legacy = Send(s, "GET", "/workspace-layout", null, 200);
+        Check(global == Send(s, "GET", "/workspace-layouts?scope=all", null, 200), "Explicit all retains the global layout API");
+        foreach (string invalid in new[] { "", "unknown", "folder:0", "folder:-1", "folder:no" })
+            Send(s, "GET", "/workspace-layouts?scope=" + invalid, null, 400);
+        Send(s, "GET", "/workspace-layout?scope=folder:999999", null, 404);
+        Send(s, "PUT", "/workspace-layouts/vertical" + scopeA, LayoutBatch(Position("note", second, 999)), 400);
+        Send(s, "PUT", "/workspace-layouts/horizontal?scope=unfiled", LayoutBatch(Position("folder", a, 999)), 400);
+        Check(File.ReadAllText(file) == Json.Serialize(old), "Invalid scopes and outside-node writes do not seed or mutate layouts");
+        using (var locked = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read)) {
+            Send(s, "PUT", "/workspace-layouts/vertical" + scopeA, LayoutBatch(Position("note", first, 123)), 500);
+            Check(originalA == Send(s, "GET", "/workspace-layouts" + scopeA, null, 200) && File.ReadAllText(file) == Json.Serialize(old), "Failed first scoped write rolls back snapshots and coordinates");
+        }
+        Send(s, "PUT", "/workspace-layouts/vertical?scope=all", LayoutBatch(Position("note", first, 9000), Position("note", second, 9001), Position("note", loose, 9002)), 204);
+        Check(originalA == Send(s, "GET", "/workspace-layouts" + scopeA, null, 200)
+            && originalB == Send(s, "GET", "/workspace-layouts" + scopeB, null, 200)
+            && originalUnfiled == Send(s, "GET", "/workspace-layouts?scope=unfiled", null, 200), "Global rearrangement freezes all existing canvases before updating, including never-visited roots");
+        Send(s, "PUT", "/workspace-layout?scope=all", LayoutBatch(Position("note", first, 8000)), 204);
+        Check(legacyA == Send(s, "GET", "/workspace-layout" + scopeA, null, 200), "Global legacy writes cannot change scoped legacy seeds");
+        global = Send(s, "GET", "/workspace-layouts", null, 200); legacy = Send(s, "GET", "/workspace-layout", null, 200);
+        Send(s, "PUT", "/workspace-layouts/vertical" + scopeA, LayoutBatch(Position("note", first, 123)), 204);
+        var changedA = Json.Deserialize<FileStore.GraphLayouts>(Send(s, "GET", "/workspace-layouts" + scopeA, null, 200));
+        Check(changedA.vertical.Single(p => p.kind == "note" && p.itemId == first).x == 123 && changedA.vertical.Single(p => p.itemId == nested && p.kind == "note").x == 50, "Scoped patch moves only the supplied node");
+        Check(Json.Serialize(changedA.horizontal) == Json.Serialize(inherited.horizontal), "Scoped vertical save preserves horizontal arrangement");
+        Check(originalB == Send(s, "GET", "/workspace-layouts" + scopeB, null, 200) && global == Send(s, "GET", "/workspace-layouts", null, 200) && legacy == Send(s, "GET", "/workspace-layout", null, 200), "Scoped save leaves other canvases and both global APIs intact");
+        string savedA = Send(s, "GET", "/workspace-layouts" + scopeA, null, 200), disk = File.ReadAllText(file);
+        Check(savedA == Send(new FileStore(root), "GET", "/workspace-layouts" + scopeA, null, 200), "Scoped direction positions survive reopen");
+        using (var locked = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read)) {
+            Send(s, "PUT", "/workspace-layouts/horizontal" + scopeA, LayoutBatch(Position("note", first, 777)), 500);
+            Send(s, "DELETE", "/cards/" + first, null, 500);
+            Check(savedA == Send(s, "GET", "/workspace-layouts" + scopeA, null, 200) && File.ReadAllText(file) == disk, "Failed scoped save and delete retain previous persisted positions");
+        }
+        Send(s, "PUT", "/chapters/" + child + "/placement", P(b), 200);
+        Check(Json.Deserialize<FileStore.GraphLayouts>(Send(s, "GET", "/workspace-layouts" + scopeA, null, 200)).vertical.Count == 2, "Moving a subtree hides it from its former canvas");
+        Send(s, "PUT", "/workspace-layouts/vertical" + scopeA, LayoutBatch(Position("note", nested, 999)), 400);
+        Send(s, "PUT", "/workspace-layouts/vertical" + scopeB, LayoutBatch(Position("note", nested, 555)), 204);
+        Send(s, "PUT", "/chapters/" + child + "/placement", P(a), 200);
+        Check(savedA == Send(s, "GET", "/workspace-layouts" + scopeA, null, 200), "Moving a subtree back restores its prior canvas positions");
+        Check(Json.Deserialize<FileStore.GraphLayouts>(Send(s, "GET", "/workspace-layouts" + scopeB, null, 200)).vertical.All(p => p.kind != "note" || p.itemId != nested), "Destination canvas filters moved-out notes too");
+        Send(s, "PUT", "/chapters/" + a + "/placement", P(b), 200);
+        Check(savedA == Send(new FileStore(root), "GET", "/workspace-layouts" + scopeA, null, 200), "Former root scope remains valid by folder ID after reparenting");
+        Send(s, "PUT", "/chapters/" + a + "/placement", P(null), 200);
+        Send(s, "DELETE", "/cards/" + first, null, 204);
+        var afterDelete = Json.Deserialize<FileStore.Workspace>(File.ReadAllText(file));
+        Check(afterDelete.canvasLayouts.Values.All(c => new[] { c.vertical, c.horizontal, c.legacy }.All(list => list == null || list.All(p => p.kind != "note" || p.itemId != first))), "Note deletion cleans every scoped direction and legacy seed");
+        long empty = Folder(s, "Disposable library");
+        Send(s, "PUT", "/workspace-layouts/horizontal?scope=folder:" + empty, LayoutBatch(Position("folder", empty, 500)), 204);
+        Send(s, "DELETE", "/chapters/" + empty, null, 204);
+        Check(!Json.Deserialize<FileStore.Workspace>(File.ReadAllText(file)).canvasLayouts.ContainsKey("folder:" + empty), "Deleting an empty library removes its scoped state");
+        Send(new FileStore(root), "GET", "/workspace-layouts?scope=folder:" + empty, null, 404);
+        string canvases = Json.Serialize(Json.Deserialize<FileStore.Workspace>(File.ReadAllText(file)).canvasLayouts);
+        var imported = new ReadingImport.Document { format = "zhiyue-html", version = 1, title = "Imported library", folders = new List<FileStore.Folder>(),
+            notes = new List<FileStore.Note> { new FileStore.Note { id = 1, question = "Imported", answer = "Body", category = "Test" } }, relations = new List<FileStore.Relation>(), covers = new List<ReadingImport.Cover>() };
+        Check(s.ImportReading(imported).status == 201, "Reading import remains compatible with scoped layouts");
+        Check(canvases == Json.Serialize(Json.Deserialize<FileStore.Workspace>(File.ReadAllText(file)).canvasLayouts), "Import preserves all existing canvas positions");
+        string clean = File.ReadAllText(file);
+        foreach (string bad in new[] { "{\"all\":{}}", "{\"folder:999999\":{}}", "{\"unfiled\":null}", "{\"unfiled\":{\"vertical\":[null]}}" }) {
+            var corrupt = (Dictionary<string, object>)Body(clean); corrupt["canvasLayouts"] = Body(bad); File.WriteAllText(file, Json.Serialize(corrupt));
+            bool rejected = false; try { new FileStore(root); } catch (InvalidDataException) { rejected = true; }
+            Check(rejected && File.ReadAllText(file) == Json.Serialize(corrupt), "Corrupt scoped layout fails safely without replacing original data");
+        }
+        File.WriteAllText(file, clean);
+
+        // Legacy-only saves retain null direction markers until a particular canvas direction is saved.
+        string legacyRoot = Path.Combine(root, "legacy-only"), legacyFile = Path.Combine(legacyRoot, "workspace.json");
+        var legacyStore = new FileStore(legacyRoot); long legacyNote = Note(legacyStore, "Legacy");
+        Send(legacyStore, "PUT", "/workspace-layout", LayoutBatch(Position("note", legacyNote, 10)), 204);
+        var legacyData = (Dictionary<string, object>)Body(File.ReadAllText(legacyFile)); legacyData.Remove("canvasLayouts"); legacyData.Remove("graphLayouts");
+        File.WriteAllText(legacyFile, Json.Serialize(legacyData)); legacyStore = new FileStore(legacyRoot);
+        Send(legacyStore, "PUT", "/workspace-layout", LayoutBatch(Position("note", legacyNote, 20)), 204);
+        var emptyDirections = Json.Deserialize<FileStore.GraphLayouts>(Send(legacyStore, "GET", "/workspace-layouts?scope=unfiled", null, 200));
+        Check(emptyDirections.vertical == null && emptyDirections.horizontal == null, "Legacy seeding keeps both directions never-saved");
+        Check(Json.Deserialize<List<FileStore.Position>>(Send(legacyStore, "GET", "/workspace-layout?scope=unfiled", null, 200)).Single().x == 10, "Legacy seed retains coordinates from before the first global write");
+        Send(legacyStore, "PUT", "/workspace-layouts/horizontal?scope=unfiled", "{\"nodes\":[]}", 204);
+        var initialized = Json.Deserialize<FileStore.GraphLayouts>(Send(new FileStore(legacyRoot), "GET", "/workspace-layouts?scope=unfiled", null, 200));
+        Check(initialized.vertical == null && initialized.horizontal.Count == 0, "Empty scoped direction save persists separately from never-saved direction");
+    }
     static void LongNoteTests(string root)
     {
         var s = new FileStore(root);
@@ -315,6 +419,7 @@ class StorageTests
         try {
             LongNoteTests(Path.Combine(root, "long-notes"));
             DirectionalLayoutTests(Path.Combine(root, "directional-layouts"));
+            ScopedLayoutTests(Path.Combine(root, "scoped-layouts"));
             EditorDraftTests(Path.Combine(root, "editor-draft"));
             FolderManagementTests(Path.Combine(root, "folder-management"));
             FolderPropertiesTests(Path.Combine(root, "folder-properties"));

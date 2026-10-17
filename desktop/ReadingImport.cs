@@ -11,14 +11,16 @@ namespace StudyReviewDesktop
     public static class ReadingImport
     {
         public const int FileLimit = 32 * 1024 * 1024;
-        const string Opening = "<template id=\"zhiyue-data\" data-version=\"1\">";
+        const string Prefix = "<template id=\"zhiyue-data\" data-version=\"";
         const string Closing = "</template>";
         public sealed class Document {
             public string format; public int version; public string title;
             public List<FileStore.Folder> folders; public List<FileStore.Note> notes;
             public List<FileStore.Relation> relations; public List<Cover> covers;
+            public List<BodyImage> bodyImages;
         }
         public sealed class Cover { public long noteId; public string dataUrl; }
+        public sealed class BodyImage { public string id; public string dataUrl; }
         static JavaScriptSerializer Serializer() => new JavaScriptSerializer { MaxJsonLength = FileLimit, RecursionLimit = 100 };
 
         public static Document ReadFile(string path)
@@ -33,20 +35,25 @@ namespace StudyReviewDesktop
         {
             try {
                 if (html == null || Encoding.UTF8.GetByteCount(html) > FileLimit) throw new InvalidDataException("导入文件不能超过 32 MiB。");
-                int begin = html.IndexOf(Opening, StringComparison.Ordinal);
+                int begin = html.IndexOf(Prefix, StringComparison.Ordinal);
                 if (begin < 0) throw new InvalidDataException("此文件没有知页导入数据。旧版阅读 HTML 或其他软件的 HTML 暂不支持，请使用新版知页重新导出。");
-                if (html.IndexOf(Opening, begin + Opening.Length, StringComparison.Ordinal) >= 0) throw new InvalidDataException("文件包含重复的知页数据，无法导入。");
-                int end = html.IndexOf(Closing, begin + Opening.Length, StringComparison.Ordinal);
+                if (html.IndexOf(Prefix, begin + Prefix.Length, StringComparison.Ordinal) >= 0) throw new InvalidDataException("文件包含重复的知页数据，无法导入。");
+                int content = begin + Prefix.Length;
+                if (content + 3 > html.Length || (html[content] != '1' && html[content] != '2') || html.Substring(content + 1, 2) != "\">") throw new InvalidDataException("不支持此知页数据版本。");
+                int templateVersion = html[content] - '0'; content += 3;
+                int end = html.IndexOf(Closing, content, StringComparison.Ordinal);
                 if (end < 0) throw new InvalidDataException("知页数据不完整。");
-                string text = new UTF8Encoding(false, true).GetString(Convert.FromBase64String(html.Substring(begin + Opening.Length, end - begin - Opening.Length)));
+                string text = new UTF8Encoding(false, true).GetString(Convert.FromBase64String(html.Substring(content, end - content)));
                 var raw = Object(Serializer().DeserializeObject(text));
-                if (String(raw, "format") != "zhiyue-html" || !raw.TryGetValue("version", out object version) || !(version is int) || (int)version != 1) throw new InvalidDataException("不支持此知页数据版本。");
-                var document = new Document { format = "zhiyue-html", version = 1, title = String(raw,"title"),
-                    folders = new List<FileStore.Folder>(), notes = new List<FileStore.Note>(), relations = new List<FileStore.Relation>(), covers = new List<Cover>() };
+                if (String(raw, "format") != "zhiyue-html" || !raw.TryGetValue("version", out object version) || !(version is int) || (int)version != templateVersion) throw new InvalidDataException("不支持此知页数据版本。");
+                var document = new Document { format = "zhiyue-html", version = templateVersion, title = String(raw,"title"),
+                    folders = new List<FileStore.Folder>(), notes = new List<FileStore.Note>(), relations = new List<FileStore.Relation>(), covers = new List<Cover>(), bodyImages = new List<BodyImage>() };
                 foreach (var value in Array(raw,"folders")) { var f = Object(value); document.folders.Add(new FileStore.Folder { id=Id(f,"id"), parentId=OptionalId(f,"parentId"), name=String(f,"name"), description=OptionalString(f,"description"), position=Position(f) }); }
-                foreach (var value in Array(raw,"notes")) { var n=Object(value); document.notes.Add(new FileStore.Note { id=Id(n,"id"), question=String(n,"question"), answer=String(n,"answer"), category=String(n,"category"), chapterId=OptionalId(n,"chapterId") }); }
+                foreach (var value in Array(raw,"notes")) { var n=Object(value); document.notes.Add(new FileStore.Note { id=Id(n,"id"), question=String(n,"question"), answer=String(n,"answer"), category=String(n,"category"), chapterId=OptionalId(n,"chapterId"), richBody=OptionalString(n,"richBody") }); }
                 foreach (var value in Array(raw,"relations")) { var r=Object(value); document.relations.Add(new FileStore.Relation { sourceId=Id(r,"sourceId"), targetId=Id(r,"targetId") }); }
                 foreach (var value in Array(raw,"covers")) { var c=Object(value); document.covers.Add(new Cover { noteId=Id(c,"noteId"), dataUrl=String(c,"dataUrl") }); }
+                if (raw.TryGetValue("bodyImages", out object bodyAssets) && bodyAssets != null)
+                    foreach (var value in Array(raw,"bodyImages")) { var image=Object(value); document.bodyImages.Add(new BodyImage { id=String(image,"id"), dataUrl=String(image,"dataUrl") }); }
                 return document;
             } catch (Exception error) when (error is ArgumentException || error is FormatException || error is InvalidOperationException || error is OverflowException) {
                 throw new InvalidDataException("知页数据编码或 JSON 结构无效。", error);
@@ -75,13 +82,24 @@ namespace StudyReviewDesktop
         public static Document CreatePayload(FileStore.ReadingSnapshot snapshot)
         {
             var ids = snapshot.notes.ToDictionary(n=>n.id,n=>n.id);
-            return new Document { format="zhiyue-html", version=1, title=snapshot.title,
+            var imageIds = snapshot.bodyImageDataUrls.ToDictionary(image => image.Key, image => image.Key, StringComparer.Ordinal);
+            return new Document { format="zhiyue-html", version=snapshot.notes.Any(n=>n.richBody!=null)?2:1, title=snapshot.title,
                 folders=snapshot.folders.Select(f=>new FileStore.Folder{id=f.id,parentId=f.parentId,name=f.name,description=f.description,position=f.position}).ToList(),
-                notes=snapshot.notes.Select(n=>new FileStore.Note{id=n.id,question=n.question,answer=MapLinks(n.answer,ids),category=n.category,chapterId=n.chapterId}).ToList(),
+                notes=snapshot.notes.Select(n=>PayloadNote(n,ids,imageIds)).ToList(),
                 relations=snapshot.relations.Where(r=>ids.ContainsKey(r.sourceId)&&ids.ContainsKey(r.targetId)).Select(r=>new FileStore.Relation{sourceId=r.sourceId,targetId=r.targetId}).ToList(),
-                covers=snapshot.coverDataUrls.Select(c=>new Cover{noteId=c.Key,dataUrl=c.Value}).ToList() };
+                covers=snapshot.coverDataUrls.Select(c=>new Cover{noteId=c.Key,dataUrl=c.Value}).ToList(),
+                bodyImages=snapshot.bodyImageDataUrls.Select(image=>new BodyImage{id=image.Key,dataUrl=image.Value}).ToList() };
         }
-        public static string EncodeTemplate(Document document) => Opening + Convert.ToBase64String(Encoding.UTF8.GetBytes(Serializer().Serialize(document))) + Closing;
+        static FileStore.Note PayloadNote(FileStore.Note note, IDictionary<long,long> ids, IDictionary<string,string> imageIds)
+        {
+            string rich = RichBody.MapReferences(note.richBody, ids, imageIds);
+            return new FileStore.Note { id=note.id,question=note.question,answer=rich==null?MapLinks(note.answer,ids):RichBody.ToAnswer(rich),category=note.category,chapterId=note.chapterId,richBody=rich };
+        }
+        public static string EncodeTemplate(Document document)
+        {
+            try { return Prefix + document.version.ToString(CultureInfo.InvariantCulture) + "\">" + Convert.ToBase64String(Encoding.UTF8.GetBytes(Serializer().Serialize(document))) + Closing; }
+            catch (InvalidOperationException error) { throw new InvalidDataException("阅读版数据超过导出大小上限，请按文件夹或单篇分别导出，或减少图片大小。", error); }
+        }
 
         static bool Escapable(char character) => character=='\\'||character=='['||character==']';
         static string EscapeLabel(string label) => label.Replace("\\","\\\\").Replace("[","\\[").Replace("]","\\]");

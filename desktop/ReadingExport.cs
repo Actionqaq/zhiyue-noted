@@ -20,6 +20,7 @@ namespace StudyReviewDesktop
                 .Append("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\">")
                 .Append("<meta name=\"color-scheme\" content=\"light dark\"><title>").Append(E(snapshot.title)).Append(" · 知页阅读版</title><style>")
                 .Append("*{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:24px}body{margin:0;background:#f5f7f2;color:#263d31;font:16px/1.8 system-ui,'Microsoft YaHei',sans-serif}a{color:#286547;text-underline-offset:4px}a:hover{color:#103e29}a:focus-visible{outline:3px solid #a0c9a6;outline-offset:4px}.shell{max-width:1320px;margin:auto;padding:48px 32px;display:grid;grid-template-columns:250px minmax(0,1fr);gap:44px}nav{align-self:start;position:sticky;top:24px;max-height:calc(100vh - 48px);overflow:auto;padding-right:18px}nav h2{font-size:14px;color:#62776a;letter-spacing:.12em}nav ol{padding-left:22px}nav li{margin:12px 0;overflow-wrap:anywhere}nav small{display:block;color:#62776a}header{margin-bottom:32px}h1{font-size:32px;line-height:1.3;margin:8px 0;overflow-wrap:anywhere}header p,.meta,.missing,.export-note{color:#62776a;font-size:14px}article{background:#fff;border:1px solid #d5dfd2;border-radius:18px;padding:36px;margin:0 0 28px;overflow-wrap:anywhere}article h2{font-size:27px;line-height:1.4;margin:8px 0 16px}.meta{margin-bottom:20px}.body{white-space:pre-wrap;overflow-wrap:anywhere}.cover{display:block;max-width:100%;max-height:460px;margin:20px auto 28px;border-radius:12px}.unavailable{border-bottom:1px dashed #9c8a65}.link-state{font-size:.78em;color:#7c6f52;margin-left:3px}.related{border-top:1px solid #d5dfd2;margin-top:32px;padding-top:14px}.related h3{font-size:14px;margin:0 0 8px}.related ul{padding-left:20px}.toc-back{display:inline-block;margin-top:25px;font-size:13px}footer{font-size:13px;color:#62776a}@media(prefers-color-scheme:dark){body{background:#142019;color:#e0e9df}article{background:#1c2b21;border-color:#3b5240}a{color:#afd5ae}a:hover{color:#d6f2d3}.meta,.missing,.export-note,header p,nav h2,nav small,footer{color:#acc0ae}.related{border-color:#3b5240}.link-state{color:#ccb98c}}@media(max-width:760px){.shell{display:block;padding:24px 16px}nav{position:static;max-height:none;padding:0;margin-bottom:28px}article{padding:24px}h1{font-size:28px}}@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}@media print{body{background:white;color:black}.shell{display:block;padding:0}nav{position:static;max-height:none}article{border:0;border-radius:0;padding:10px 0;break-before:page}.toc-back{display:none}a{color:inherit}}")
+                .Append(".rich-body{white-space:normal}.rich-body p{margin:.65em 0;white-space:pre-wrap}.rich-body h1,.rich-body h2,.rich-body h3,.rich-body li{white-space:pre-wrap}.rich-body h1{font-size:1.7em}.rich-body h2{font-size:1.4em}.rich-body h3{font-size:1.15em}.rich-body blockquote{margin:1em 0;padding:.2em 1em;border-left:3px solid #82a58b}.rich-body code{font-family:monospace;background:#80908022;border-radius:4px;padding:.1em .25em}.body-image{height:auto;max-width:100%;vertical-align:middle;border-radius:6px}")
                 .Append("</style></head><body><div class=\"shell\"><nav id=\"contents\" aria-label=\"笔记目录\"><h2>笔记目录</h2><ol>");
             foreach (var note in snapshot.notes) html.Append("<li><a href=\"#note-").Append(note.id).Append("\">").Append(E(note.question)).Append("</a><small>").Append(E(snapshot.folderPaths[note.id])).Append("</small></li>");
             html.Append("</ol></nav><main><header><div class=\"export-note\">知页 · 离线阅读版</div><h1>").Append(E(snapshot.title)).Append("</h1><p>").Append(snapshot.notes.Count).Append(" 篇笔记 · 可直接阅读、分享或打印</p><p>仅包含本次选择的已保存内容；未包含的笔记无法在此文件中跳转。</p></header>");
@@ -33,7 +34,8 @@ namespace StudyReviewDesktop
                 html.Append("<article id=\"note-").Append(note.id).Append("\"><div class=\"meta\">").Append(E(snapshot.folderPaths[note.id])).Append(" · ").Append(E(note.category)).Append("</div><h2>").Append(E(note.question)).Append("</h2>");
                 if (snapshot.coverDataUrls.TryGetValue(note.id, out string image)) html.Append("<img class=\"cover\" alt=\"笔记封面\" src=\"").Append(E(image)).Append("\">");
                 else if (snapshot.missingCovers.Contains(note.id)) html.Append("<p class=\"missing\">封面图片缺失，本次未能导出。</p>");
-                html.Append("<div class=\"body\">").Append(RenderBody(note.answer, notes)).Append("</div>");
+                html.Append(note.richBody == null ? "<div class=\"body\">" : "<div class=\"body rich-body\">")
+                    .Append(note.richBody == null ? RenderBody(note.answer, notes) : RichBody.RenderHtml(note.richBody, notes, snapshot.bodyImageDataUrls)).Append("</div>");
                 if (related.TryGetValue(note.id, out List<long> links) && links.Count > 0) {
                     html.Append("<section class=\"related\"><h3>相关笔记</h3><ul>");
                     foreach (long target in links.Where(notes.ContainsKey).Distinct()) html.Append("<li><a href=\"#note-").Append(target).Append("\">").Append(E(notes[target].question)).Append("</a></li>");
@@ -43,8 +45,9 @@ namespace StudyReviewDesktop
                 }
                 html.Append("<a class=\"toc-back\" href=\"#contents\">↑ 返回目录</a></article>");
             }
-            return html.Append("<footer>由知页导出 · 此文件为只读分享副本，修改原知识库不会自动更新它。</footer></main></div>")
+            string result = html.Append("<footer>由知页导出 · 此文件为只读分享副本，修改原知识库不会自动更新它。</footer></main></div>")
                 .Append(ReadingImport.EncodeTemplate(ReadingImport.CreatePayload(snapshot))).Append("</body></html>").ToString();
+            CheckSize(result); return result;
         }
 
         static void AddRelated(Dictionary<long, List<long>> links, long from, long to)
@@ -101,6 +104,7 @@ namespace StudyReviewDesktop
 
         public static void WriteFile(string html, string target, string sourceDirectory)
         {
+            CheckSize(html);
             ValidateTarget(target, sourceDirectory);
             string full = Path.GetFullPath(target);
             string temp = Path.Combine(Path.GetDirectoryName(full), ".zhiyue-" + Guid.NewGuid().ToString("N") + ".tmp");
@@ -109,6 +113,10 @@ namespace StudyReviewDesktop
                 if (File.Exists(full)) File.Replace(temp, full, null);
                 else File.Move(temp, full);
             } finally { if (File.Exists(temp)) File.Delete(temp); }
+        }
+        static void CheckSize(string html)
+        {
+            if (Encoding.UTF8.GetByteCount(html) > ReadingImport.FileLimit) throw new InvalidDataException("阅读版超过 32 MiB，无法完整回导。请按文件夹或单篇分别导出，或减少图片大小。");
         }
     }
 }

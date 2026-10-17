@@ -1,5 +1,6 @@
 import { searchRanges } from './search-utils.js';
 import { parseNoteLinks } from './note-links.js';
+import { renderRichBody, normalizeRichBody } from './rich-body.js';
 
 export function createReadingSearch({ getCards = () => [], onOpenLink = () => {} } = {}) {
   const title = document.getElementById('note-title');
@@ -129,6 +130,44 @@ export function createReadingSearch({ getCards = () => [], onOpenLink = () => {}
     target.replaceChildren(fragment);
   }
 
+  // Keep formatted nodes and links intact; one search hit can span several text styles.
+  function highlightRichBody(query) {
+    if (!query) return;
+    let text = '';
+    const runs = [];
+    function collect(element) {
+      if (element.nodeType === Node.TEXT_NODE) {
+        runs.push({ node: element, start: text.length, end: text.length + element.data.length });
+        text += element.data; return;
+      }
+      if (element.nodeType !== Node.ELEMENT_NODE) return;
+      if (element.tagName === 'IMG' || element.tagName === 'BR') { text += '\n'; return; }
+      for (const child of element.childNodes) collect(child);
+      if (/^(P|DIV|H[1-6]|LI|BLOCKQUOTE|PRE)$/.test(element.tagName) && !text.endsWith('\n')) text += '\n';
+    }
+    for (const child of body.childNodes) collect(child);
+    const result = searchRanges(text, query, limit - marks.length);
+    const groups = result.ranges.map(() => []);
+    let rangeIndex = 0;
+    for (const run of runs) {
+      const fragment = document.createDocumentFragment();
+      let cursor = run.start;
+      while (cursor < run.end) {
+        while (result.ranges[rangeIndex]?.end <= cursor) rangeIndex++;
+        const range = result.ranges[rangeIndex];
+        if (!range || range.start >= run.end) { fragment.append(text.slice(cursor, run.end)); break; }
+        if (cursor < range.start) { fragment.append(text.slice(cursor, range.start)); cursor = range.start; }
+        const end = Math.min(run.end, range.end);
+        const mark = document.createElement('mark');
+        mark.className = 'search-hit reading-search-hit'; mark.textContent = text.slice(cursor, end);
+        fragment.append(mark); groups[rangeIndex].push(mark); cursor = end;
+      }
+      run.node.replaceWith(fragment);
+    }
+    marks.push(...groups.filter(group => group.length));
+    total += result.total;
+  }
+
   body.addEventListener('click', event => {
     const link = event.target.closest('a.note-inline-link');
     if (!link || !body.contains(link)) return;
@@ -137,10 +176,11 @@ export function createReadingSearch({ getCards = () => [], onOpenLink = () => {}
   });
 
   function render(card, query, field = 'all') {
-    const values = { id: card.id, question: String(card.question ?? ''), answer: String(card.answer ?? ''), query: String(query ?? '').trim(), field };
+    const values = { id: card.id, question: String(card.question ?? ''), answer: String(card.answer ?? ''), richBody: card.richBody ?? null, query: String(query ?? '').trim(), field };
     if (parsedAnswer !== values.answer) { parsedAnswer = values.answer; parsed = parseNoteLinks(values.answer); }
+    const rich = normalizeRichBody(values.richBody);
     const visibleLinks = parsed.links.slice(0, linkLimit);
-    const targets = new Map(visibleLinks.map(link => [link.targetId, null]));
+    const targets = new Map(rich ? rich.ops.filter(op => op.attributes?.noteLink).map(op => [op.attributes.noteLink, null]) : visibleLinks.map(link => [link.targetId, null]));
     for (const target of getCards()) if (targets.has(target.id)) targets.set(target.id, String(target.question ?? ''));
     const unchanged = rendered && Object.keys(values).every(key => values[key] === rendered[key]);
     if (unchanged && targets.size === linkTargets.size && [...targets].every(([id, label]) => linkTargets.get(id) === label)) return;
@@ -150,8 +190,9 @@ export function createReadingSearch({ getCards = () => [], onOpenLink = () => {}
     rendered = values; marks = []; current = -1; total = 0;
     const activeQuery = dismissed ? '' : values.query;
     renderText(title, values.question, field === 'body' ? '' : activeQuery);
-    renderText(body, parsed.text, field === 'title' ? '' : activeQuery, visibleLinks);
-    linkNotice.hidden = parsed.links.length <= linkLimit;
+    if (renderRichBody(body, values, { getNoteTitle: id => linkTargets.get(id) ?? null })) highlightRichBody(field === 'title' ? '' : activeQuery);
+    else renderText(body, parsed.text, field === 'title' ? '' : activeQuery, visibleLinks);
+    linkNotice.hidden = Boolean(rich) || parsed.links.length <= linkLimit;
     bar.hidden = !activeQuery;
     if (activeQuery) {
       notice.hidden = total <= marks.length;

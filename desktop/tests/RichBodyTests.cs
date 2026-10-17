@@ -1,0 +1,132 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Web.Script.Serialization;
+using StudyReviewDesktop;
+
+class RichBodyTests
+{
+    static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 50000000 };
+    static int checks;
+    static void Check(bool ok, string message) { checks++; if (!ok) throw new Exception(message); }
+    static object Body(object value) => Json.DeserializeObject(Json.Serialize(value));
+    static Dictionary<string, object> Send(FileStore store, string method, string path, object body, int status)
+    {
+        var result = store.Handle(method, path, body == null ? null : Body(body));
+        Check(result.status == status, method + " " + path + ": " + result.status + " " + Json.Serialize(result.body));
+        return result.body as Dictionary<string, object>;
+    }
+    static string Delta(params object[] ops) => Json.Serialize(new { ops });
+    static object Text(string value, object attributes = null) => attributes == null ? (object)new { insert = value } : new { insert = value, attributes };
+    static object Note(string richBody, string answer = "untrusted projection") => new { question = "富文本", answer, category = "测试", richBody };
+    static string Picture()
+    {
+        using (var bitmap = new Bitmap(2, 2)) using (var stream = new MemoryStream()) {
+            bitmap.Save(stream, ImageFormat.Png); return "data:image/png;base64," + Convert.ToBase64String(stream.ToArray());
+        }
+    }
+    static void Main()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "zhiyue-rich-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try {
+            var store = new FileStore(root);
+            string splitLink = Delta(Text("关", new { noteLink = 7, bold = true }), Text("键词", new { noteLink = 7, color = "#abc" }), Text("\n"));
+            Check(RichBody.ToAnswer(splitLink) == "[关键词](note:7)", "A formatted link retains one plain-text projection");
+            Check(RichBody.Normalize(splitLink).Contains("#aabbcc"), "Short colors normalize to six digits");
+            string downgraded = RichBody.MapReferences(splitLink, new Dictionary<long,long>(), new Dictionary<string,string>());
+            Check(RichBody.ToAnswer(downgraded) == "关键词（未包含或已删除）", "An excluded formatted link receives one downgrade marker");
+            string styles = Delta(Text("加粗", new { bold = true, italic = true, underline = true, strike = true, code = true, size = "20px", background = "#ffff00" }), Text("\n", new { header = 2, align = "center" }), Text("一"), Text("\n", new { list = "ordered" }), Text("二"), Text("\n", new { list = "ordered" }), Text("引文"), Text("\n", new { blockquote = true }));
+            string renderedStyles = RichBody.RenderHtml(styles, new Dictionary<long,FileStore.Note>(), new Dictionary<string,string>());
+            Check(renderedStyles.Contains("<h2 style=\"text-align:center\">") && renderedStyles.Contains("font-size:20px") && renderedStyles.Contains("<strong>") && renderedStyles.Contains("<code>"), "Export retains selected inline and heading formatting");
+            Check(renderedStyles.Contains("<ol><li>一</li><li>二</li></ol>") && renderedStyles.Contains("<blockquote><p>引文</p></blockquote>"), "Export emits grouped lists and quotations");
+            Send(store, "POST", "/cards", new { question = "旧笔记", answer = "原样 <b>文字</b>", category = "旧" }, 201);
+            string rich = Delta(Text("重点", new { bold = true, color = "#23543c" }), Text("\n", new { header = 2 }), Text("目标", new { noteLink = 1 }), Text("\n"));
+            var saved = Send(store, "POST", "/cards", Note(rich), 201);
+            Check((string)saved["answer"] == "重点\n[目标](note:1)", "Stored projection comes from rich content, not caller-provided answer");
+            Check(saved["richBody"] is string, "Rich content is retained");
+            long id = Convert.ToInt64(saved["id"]);
+            var persisted = Json.Deserialize<FileStore.Workspace>(File.ReadAllText(Path.Combine(root, "workspace.json")));
+            Check(persisted.version == 2, "Rich content marks workspace incompatible with older writers");
+            var reopened = Send(new FileStore(root), "GET", "/cards/" + id, null, 200);
+            Check((string)reopened["richBody"] == (string)saved["richBody"], "Rich formatting survives restart");
+            var properties = Send(store, "PUT", "/cards/" + id, new { question = "新标题", answer = saved["answer"], category = "新分类" }, 200);
+            Check((string)properties["richBody"] == (string)saved["richBody"], "Metadata-only edits preserve rich formatting");
+
+            string before = File.ReadAllText(Path.Combine(root, "workspace.json"));
+            foreach (string invalid in new[] {
+                "{\"ops\":[{\"insert\":{\"image\":\"https://evil/image.png\"}}]}",
+                "{\"ops\":[{\"insert\":\"x\",\"attributes\":{\"color\":\"red;background:url(x)\"}}]}",
+                "{\"ops\":[{\"insert\":\"x\",\"attributes\":{\"noteLink\":0}}]}",
+                "{\"ops\":[{\"insert\":\"x\",\"attributes\":{\"onclick\":\"alert(1)\"}}]}",
+                "{\"ops\":[{\"insert\":\"x\",\"attributes\":{\"size\":\"999px\"}}]}",
+                "{\"ops\":[{\"retain\":2}]}",
+                "{\"ops\":[{\"insert\":{\"video\":\"x\"}}]}"
+            }) Send(store, "PUT", "/cards/" + id, Note(invalid), 400);
+            Send(store, "PUT", "/cards/" + id, Note(Delta(Enumerable.Repeat(Text(""), 20001).ToArray())), 400);
+            Send(store, "PUT", "/cards/" + id, Note(Delta(Text(new string('汉', 349526)))), 400);
+            Check(before == File.ReadAllText(Path.Combine(root, "workspace.json")), "Rejected rich updates preserve the saved note");
+
+            var upload = Send(store, "POST", "/body-images", new { dataUrl = Picture() }, 201);
+            string imageId = (string)upload["id"];
+            Check(imageId.StartsWith("body-", StringComparison.Ordinal) && File.Exists(Path.Combine(root, "assets", imageId)), "Body image has a local asset ID");
+            Send(store, "POST", "/body-images", new { dataUrl = "data:image/png;base64,YWJj" }, 400);
+            string withImage = Delta(Text("<script>alert(1)</script>\n"), new { insert = new { image = imageId }, attributes = new { width = "50%" } }, Text("\n", new { align = "center" }), Text("目标", new { noteLink = 1 }), Text("\n"));
+            saved = Send(store, "PUT", "/cards/" + id, Note(withImage), 200);
+            Check(((string)saved["answer"]).Contains("[图片]"), "Image contributes a searchable fallback marker");
+            Send(store, "POST", "/cards", Note(Delta(new { insert = new { image = "body-00000000000000000000000000000000.png" } })), 400);
+            var imageOnly = Send(store, "POST", "/cards", Note(Delta(new { insert = new { image = imageId } }, Text("\n"))), 201);
+            Check(((string)imageOnly["answer"]).Contains("[图片]"), "An image-only note is accepted");
+
+            Send(store, "PUT", "/editor-draft", new { noteId = id, folderId = (long?)null, question = "未完成", answer = "stale", category = "", richBody = withImage, baseline = Json.Serialize(saved) }, 200);
+            var draft = Send(new FileStore(root), "GET", "/editor-draft", null, 200);
+            Check((string)draft["richBody"] == (string)saved["richBody"] && (string)draft["answer"] == (string)saved["answer"], "Draft preserves rich formatting, image IDs and authoritative projection");
+            Send(store, "PUT", "/cards/1", new { question = "旧笔记改名", answer = "原样 <b>文字</b>", category = "旧" }, 200);
+            Check(File.Exists(Path.Combine(root, "assets", imageId)), "Unrelated saves do not discard images referenced by drafts or backups");
+
+            var selected = (FileStore.ReadingSnapshot)store.PrepareReadingExport(Body(new { scope = "all" })).body;
+            string html = ReadingExport.Render(selected);
+            Check(html.Contains("data:image/png;base64,") && html.Contains("width:50%"), "Reading export embeds images and retains their width");
+            Check(html.Contains("&lt;script&gt;alert(1)&lt;/script&gt;") && !html.Contains("<script>alert(1)</script>"), "Rich export treats input text as text");
+            var payload = ReadingImport.ParseHtml(html);
+            Check(payload.version == 2 && html.Contains("data-version=\"2\""), "Rich reading payload explicitly declares version two");
+            string destination = Path.Combine(root, "imported");
+            var receiver = new FileStore(destination);
+            Send(receiver, "POST", "/cards", new { question = "占位", answer = "原数据", category = "旧" }, 201);
+            Check(receiver.ImportReading(payload).status == 201, "Rich reading document imports");
+            var imported = Json.Deserialize<FileStore.Workspace>(File.ReadAllText(Path.Combine(destination, "workspace.json")));
+            var richNote = imported.notes.Single(n => n.question == "富文本" && n.answer.Contains("<script>"));
+            Check(richNote.answer.Contains("(note:2)") && richNote.richBody.Contains("body-") && !richNote.richBody.Contains(imageId), "Import remaps rich links and image IDs");
+            Check(Directory.GetFiles(Path.Combine(destination, "assets"), "body-*").Length == 1, "Shared body image is imported only once");
+            Check(new FileStore(destination).Handle("GET", "/cards", null).status == 200, "Imported rich document survives restart");
+            string importedFile = Path.Combine(destination, "workspace.json"), stable = File.ReadAllText(importedFile);
+            using (var locked = new FileStream(importedFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+                Check(receiver.ImportReading(payload).status == 500, "Import reports failed persistence");
+            Check(File.ReadAllText(importedFile) == stable && Directory.GetFiles(Path.Combine(destination, "assets"), "body-*").Length == 1, "Failed import rolls back newly created body image files");
+            var missingImages = ReadingImport.ParseHtml(html); missingImages.bodyImages.Clear();
+            Check(receiver.ValidateReadingImport(missingImages).status == 400 && receiver.ImportReading(missingImages).status == 400, "Incomplete rich exports cannot silently import broken image references");
+            Check(File.ReadAllText(importedFile) == stable, "Rejected rich import preserves existing notes");
+
+            var only = (FileStore.ReadingSnapshot)store.PrepareReadingExport(Body(new { scope = "note", noteId = id })).body;
+            var partial = ReadingImport.ParseHtml(ReadingExport.Render(only));
+            Check(!partial.notes[0].richBody.Contains("noteLink") && partial.notes[0].answer.Contains("未包含或已删除"), "Partial exports downgrade excluded rich links");
+            bool mismatch = false;
+            try { ReadingImport.ParseHtml(html.Replace("data-version=\"2\"", "data-version=\"1\"")); } catch (InvalidDataException) { mismatch = true; }
+            Check(mismatch, "HTML marker and document version must agree");
+            string target = Path.Combine(root, "outside.html");
+            bool rejected = false;
+            try { ReadingExport.WriteFile(new string('x', ReadingImport.FileLimit + 1), target, Path.Combine(root, "other")); } catch (InvalidDataException) { rejected = true; }
+            Check(rejected && !File.Exists(target), "Export refuses files beyond the re-import limit without writing a partial file");
+            Send(store, "PUT", "/cards/" + id, Note(null, "显式改回纯文本"), 200);
+            Check(Send(store, "GET", "/cards/" + id, null, 200)["richBody"] == null, "Explicit null allows a deliberate plain-text replacement");
+            Console.WriteLine("PASS " + checks + " rich body checks");
+        } catch (Exception error) { Console.Error.WriteLine(error); Environment.ExitCode = 1; }
+        finally {
+            if (Path.GetFullPath(root).StartsWith(Path.GetFullPath(Path.GetTempPath()) + "zhiyue-rich-", StringComparison.OrdinalIgnoreCase)) Directory.Delete(root, true);
+        }
+    }
+}

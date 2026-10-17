@@ -1,5 +1,5 @@
 import { request } from './bridge.js';
-import { createGraphView } from './graph.js';
+import { createGraphCanvases } from './graph-canvases.js';
 import { createEditorDrafts } from './editor-drafts.js';
 import { createWorkspaceMemory } from './workspace-memory.js';
 import { createEditorRelations } from './editor-relations.js';
@@ -10,6 +10,8 @@ import { parseNoteLinks } from './note-links.js';
 import { createEditorNoteLinks } from './editor-note-links.js';
 import { createReadingExport } from './reading-export.js';
 import { createReadingImport } from './reading-import.js';
+import { createRichEditor } from './rich-editor.js';
+import { renderRichBody, normalizeRichBody, richBodyToText } from './rich-body.js';
 
 const $ = id => document.getElementById(id);
 const noteBodyLimitBytes = 1024 * 1024;
@@ -36,7 +38,9 @@ const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 let workspaceMemory;
 const editorRelations = createEditorRelations({ getCards: () => state.cards, folderPath });
 const folderProperties = createFolderProperties();
-createEditorNoteLinks({ getCards: () => state.cards, getEditorId: () => state.editor?.id ?? null, folderPath });
+const bodyEditor = createRichEditor({ host: $('body-input'), isBusy: () => state.busy,
+  onChange: () => { updateBodySize(); drafts.changed(); }, onMessage: editorMessage });
+createEditorNoteLinks({ bodyEditor, getCards: () => state.cards, getEditorId: () => state.editor?.id ?? null, folderPath });
 const readingExport = createReadingExport({ getCards: () => state.cards, getFolders: () => state.chapters,
   getCurrentNoteId: () => state.note?.id ?? null, getCurrentFolder: () => state.folder,
   isBusy: () => state.busy || !state.loaded, notify: message });
@@ -45,7 +49,8 @@ const readingImport = createReadingImport({ isBusy: () => state.busy || !state.l
 const drafts = createEditorDrafts({ getEditor: () => state.editor, getValues: editorValues,
   getCards: () => state.cards, getFolders: () => state.chapters, isBusy: () => state.busy,
   openEditor, openSavedNote: openNoteInFolder, status: editorMessage, notify: message });
-const graph = createGraphView($('graph-view'), {
+const graph = createGraphCanvases($('graph-view'), {
+  getCurrentFolder: () => state.folder,
   onOpenNote: openNoteInFolder,
   onEditNote: editNoteProperties,
   getFolderActions: graphFolderActions,
@@ -98,14 +103,20 @@ function editorMessage(text, isError = false) {
   $('editor-message').classList.toggle('error', isError);
 }
 function updateBodySize() {
-  const bytes = textEncoder.encode($('body-input').value).length;
+  const body = bodyEditor.getValue();
+  const bytes = textEncoder.encode(body.answer).length;
+  const richBytes = textEncoder.encode(body.richBody || '').length;
+  const tooManySegments = body.richBody && JSON.parse(body.richBody).ops.length > 20000;
   const excess = bytes - noteBodyLimitBytes;
   $('body-size').textContent = excess > 0
     ? `正文超过 1 MiB 上限，多出 ${excess.toLocaleString('zh-CN')} 字节；请拆分为多篇笔记。`
-    : `正文容量 ${(bytes / 1024).toLocaleString('zh-CN', { maximumFractionDigits: 1 })} / 1,024 KiB（1 MiB）`;
-  $('body-size').classList.toggle('error', excess > 0);
-  $('body-input').setAttribute('aria-invalid', String(excess > 0));
-  return bytes <= noteBodyLimitBytes;
+    : richBytes > 4 * noteBodyLimitBytes ? '排版内容超过 4 MiB，请拆分笔记或清除部分格式。'
+      : tooManySegments ? '排版片段超过 20,000 个，请拆分笔记或清除部分格式。'
+      : `正文容量 ${(bytes / 1024).toLocaleString('zh-CN', { maximumFractionDigits: 1 })} / 1,024 KiB · 图片单独保存在本机`;
+  const valid = excess <= 0 && richBytes <= 4 * noteBodyLimitBytes && !tooManySegments;
+  $('body-size').classList.toggle('error', !valid);
+  $('body-input').setAttribute('aria-invalid', String(!valid));
+  return valid;
 }
 function reason(response, fallback = '本地数据读写未完成，请重新读取后核对。') {
   if (response.status === 400) return '输入内容不符合要求，请检查名称、正文或所选图片。';
@@ -128,8 +139,9 @@ function setBusy(value) {
   folderProperties.setBusy(value);
   if (value) closeContextMenu();
   $('editor-fields').disabled = value;
+  bodyEditor.setEnabled(!value);
   for (const id of ['new-note', 'empty-create', 'new-folder', 'save-note', 'close-editor', 'insert-note-link', 'import-reading-button', 'export-reading-button', 'save-folder', 'close-folder', 'cancel-folder', 'folder-name', 'locate-note', 'edit-note', 'delete-note', 'folder-up', 'folder-down', 'rename-folder', 'delete-folder']) $(id).disabled = value;
-  document.querySelectorAll('[draggable]').forEach(element => { element.draggable = !value; });
+  document.querySelectorAll('.tree-note-button, .folder-row, .note-button').forEach(element => { element.draggable = !value; });
   for (const id of ['note-form', 'folder-form', 'move-form']) $(id).setAttribute('aria-busy', String(value));
   if (!value) renderFolderTools();
   updateLinkBack();
@@ -137,8 +149,9 @@ function setBusy(value) {
 function noteText(card) {
   if (!card) return '';
   let cached = noteTextCache.get(card);
-  if (!cached || cached.answer !== card.answer) {
-    cached = { answer: card.answer, text: parseNoteLinks(card.answer).text };
+  if (!cached || cached.answer !== card.answer || cached.richBody !== card.richBody) {
+    const rich = normalizeRichBody(card.richBody);
+    cached = { answer: card.answer, richBody: card.richBody, text: rich ? richBodyToText(rich) : parseNoteLinks(card.answer).text };
     noteTextCache.set(card, cached);
   }
   return cached.text;
@@ -568,7 +581,7 @@ function renderReview() {
   $('review-reveal').setAttribute('aria-expanded', 'false');
   $('review-question').textContent = card?.question ?? '';
   $('review-category').textContent = card?.category ?? '';
-  $('review-answer').textContent = noteText(card);
+  if (!renderRichBody($('review-answer'), card, { getNoteTitle: id => state.cards.find(note => note.id === id)?.question ?? null })) $('review-answer').textContent = noteText(card);
   $('review-previous').disabled = index === 0;
   $('review-next').disabled = index >= cards.length - 1;
 }
@@ -742,7 +755,7 @@ async function deleteNote(id = state.note?.id) {
   finally { setBusy(false); }
 }
 function editorValues() {
-  return { question: $('title-input').value, answer: $('body-input').value, category: $('category-input').value };
+  return { question: $('title-input').value, ...bodyEditor.getValue(), category: $('category-input').value };
 }
 function refreshCategoryOptions(value) {
   const selected = $('category-select').value;
@@ -775,6 +788,7 @@ function editorDirty() {
 function releasePreview() { if (objectUrl) { URL.revokeObjectURL(objectUrl); objectUrl = null; } }
 async function closeEditor(force = false) {
   if (state.busy && !force) return false;
+  if (bodyEditor.isUploading()) { editorMessage('图片正在保存，请稍后再关闭编辑器。'); return false; }
   if (!force && editorDirty() && !window.confirm('有尚未保存的内容，确定放弃这些修改吗？')) return false;
   if (!force) {
     setBusy(true);
@@ -816,12 +830,12 @@ async function openEditor(card = null, { properties = false, returnView = 'files
   closeContextMenu();
   if (state.editor && !await closeEditor()) return;
   const version = ++state.editorVersion;
-  const values = card ? { question: card.question, answer: card.answer, category: card.category } : { question: '', answer: '', category: '未分类' };
+  const values = card ? { question: card.question, answer: card.answer, richBody: card.richBody ?? null, category: card.category } : { question: '', answer: '', richBody: null, category: '未分类' };
   const targetFolder = card ? card.chapterId ?? null : folderId;
   state.editor = { id: card?.id ?? null, targetFolder, returnView, baseline: JSON.stringify(values), contentSaved: card ? JSON.stringify(values) : null, membershipDone: !!card || targetFolder === null, coverAction: 'none', coverFile: null, unknownCreate: false };
   editorRelations.prepare(card?.id ?? null);
   const initialValues = draft || values;
-  $('title-input').value = initialValues.question; $('body-input').value = initialValues.answer; prepareCategoryPicker(initialValues.category);
+  $('title-input').value = initialValues.question; bodyEditor.setValue(initialValues); prepareCategoryPicker(initialValues.category);
   updateBodySize();
   $('cover-input').value = ''; $('editor-cover').hidden = true; $('editor-cover').removeAttribute('src'); $('editor-more').open = properties || !initialValues.category;
   $('editor-heading').textContent = properties ? '编辑笔记属性' : card ? '编辑笔记' : '新建笔记';
@@ -835,7 +849,7 @@ async function openEditor(card = null, { properties = false, returnView = 'files
     if (draft.noteId && !card) $('editor-heading').textContent = '从草稿恢复为新笔记';
     editorMessage(draft.noteId && !card
       ? '原笔记已改变或不存在，草稿已恢复为新笔记，原内容不会被覆盖。'
-      : '已恢复文字草稿，请核对后保存；未保存的封面需重新选择。');
+      : '已恢复正文草稿，请核对后保存；未保存的封面需重新选择。');
   }
   if (card) {
     try {
@@ -872,6 +886,7 @@ async function saveNote(event, { keepOpen = false } = {}) {
   event.preventDefault();
   const editor = state.editor;
   if (!editor || state.busy) return;
+  if (bodyEditor.isUploading()) { editorMessage('图片正在保存，请完成后再保存笔记。'); return; }
   const values = editorValues();
   if (!updateBodySize()) {
     editorMessage('正文超限，尚未保存；输入仍保留在编辑器中。', true); return;
@@ -881,6 +896,7 @@ async function saveNote(event, { keepOpen = false } = {}) {
   }
   if (editor.unknownCreate && !window.confirm('上次新增的保存结果尚未确认。请先确认笔记列表中没有相同笔记，再重试，避免重复创建。是否仍要重试？')) return;
   const focused = keepOpen ? document.activeElement : null;
+  const richCaret = focused && $('body-input').contains(focused) ? bodyEditor.captureSelection() : null;
   const caret = typeof focused?.selectionStart === 'number' && typeof focused?.selectionEnd === 'number' ? { start: focused.selectionStart, end: focused.selectionEnd, direction: focused.selectionDirection, scroll: focused.scrollTop } : null;
   const editorScroll = $('editor-fields').scrollTop;
   setBusy(true); $('save-note').textContent = '正在保存…';
@@ -938,6 +954,7 @@ async function saveNote(event, { keepOpen = false } = {}) {
     if (keepOpen && state.editor === editor && $('editor-dialog').open && focused?.isConnected) {
       focused.focus({ preventScroll: true });
       if (caret) { focused.setSelectionRange(caret.start, caret.end, caret.direction); focused.scrollTop = caret.scroll; }
+      if (richCaret) bodyEditor.restoreSelection(richCaret);
       $('editor-fields').scrollTop = editorScroll;
     }
   }
@@ -1253,10 +1270,15 @@ $('close-editor').addEventListener('click', () => closeEditor());
 $('editor-dialog').addEventListener('cancel', event => { event.preventDefault(); closeEditor(); });
 $('note-form').addEventListener('submit', saveNote);
 $('title-input').addEventListener('input', resizeTitle);
-$('body-input').addEventListener('input', updateBodySize);
 $('category-select').addEventListener('change', chooseCategory);
-for (const id of ['title-input', 'body-input', 'category-input']) $(id).addEventListener('input', drafts.changed);
+for (const id of ['title-input', 'category-input']) $(id).addEventListener('input', drafts.changed);
 $('related-notes-retry').addEventListener('click', () => { if (state.note) loadRelatedNotes(state.note.id); });
+$('review-answer').addEventListener('click', event => {
+  const link = event.target.closest('a.note-inline-link');
+  if (!link) return;
+  event.preventDefault();
+  if (!state.busy) openNoteInFolder(Number(link.dataset.noteId));
+});
 $('cover-input').addEventListener('change', chooseCover);
 $('remove-cover').addEventListener('click', removeCover);
 $('reload-button').addEventListener('click', () => reloadAll());
@@ -1376,7 +1398,7 @@ window.addEventListener('beforeunload', event => {
   workspaceMemory?.remember();
   if (hasUnsavedChanges()) { event.preventDefault(); event.returnValue = ''; }
 });
-function hasUnsavedChanges() { return state.busy || editorDirty() || folderDirty() || Boolean(graph.hasUnsavedChanges?.()); }
+function hasUnsavedChanges() { return state.busy || bodyEditor.isUploading() || editorDirty() || folderDirty() || Boolean(graph.hasUnsavedChanges?.()); }
 window.workspace = { reload: reloadAll, selectNote, openEditor, chooseFolder, setView, hasUnsavedChanges, openReadingExport: () => readingExport.open(), openReadingImport: () => readingImport.open() };
 const sidebarNav = document.querySelector('.sidebar-nav');
 new ResizeObserver(() => {

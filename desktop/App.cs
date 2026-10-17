@@ -122,7 +122,7 @@ namespace StudyReviewDesktop
                     acquired = true;
                     string dirty = await view.CoreWebView2.ExecuteScriptAsync("Boolean(window.workspace?.hasUnsavedChanges?.())");
                     if (dirty != "true" && dirty != "false") throw new InvalidOperationException("无法确认编辑内容是否已保存。");
-                    if (dirty == "true" && AppDialog.Show(this, "当前还有未正式保存的内容。已保留的文字草稿可在下次打开时恢复；尚未保留的输入和未保存的封面可能丢失。确定关闭吗？", "关闭未保存内容", darkTheme, true, "关闭") != DialogResult.OK) return;
+                    if (dirty == "true" && AppDialog.Show(this, "当前还有未正式保存的内容。已保留的正文草稿可在下次打开时恢复；尚未保留的输入和未保存的封面可能丢失。确定关闭吗？", "关闭未保存内容", darkTheme, true, "关闭") != DialogResult.OK) return;
                     mayClose = true;
                     Close();
                 }
@@ -161,6 +161,7 @@ namespace StudyReviewDesktop
                 var environment = await CoreWebView2Environment.CreateAsync(null, profile, options);
                 await view.EnsureCoreWebView2Async(environment);
                 view.CoreWebView2.SetVirtualHostNameToFolderMapping("study.local", uiDirectory, CoreWebView2HostResourceAccessKind.DenyCors);
+                view.CoreWebView2.SetVirtualHostNameToFolderMapping("assets.study.local", Path.Combine(directory, "assets"), CoreWebView2HostResourceAccessKind.DenyCors);
                 view.CoreWebView2.Settings.AreDevToolsEnabled = debugPort != 0;
                 view.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
                 view.CoreWebView2.Settings.IsStatusBarEnabled = false;
@@ -379,7 +380,8 @@ namespace StudyReviewDesktop
                 if(checkingClose||mayClose||IsDisposed){Reply(id,409,new{message="窗口正在关闭，未生成导入预览。"});return;}
                 pendingReadingImport=document;readingImportToken=Guid.NewGuid().ToString("N");
                 Reply(id,200,new{cancelled=false,token=readingImportToken,title=document.title,noteCount=document.notes.Count,
-                    folderCount=document.folders.Count,relationCount=document.relations.Count,coverCount=document.covers.Count,fileName=Path.GetFileName(path)});
+                    folderCount=document.folders.Count,relationCount=document.relations.Count,coverCount=document.covers.Count,
+                    bodyImageCount=document.bodyImages?.Count??0,fileName=Path.GetFileName(path)});
             }
             catch(InvalidDataException error){Reply(id,400,new{message=error.Message});}
             catch(DecoderFallbackException){Reply(id,400,new{message="文件文字编码无效，请使用新版知页重新导出。"});}

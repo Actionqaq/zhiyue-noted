@@ -6,50 +6,73 @@ const source = await readFile(new URL('../www/graph-related-layout.js', import.m
 const { arrangeRelatedNodes: arrange } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 const note = id => ({ key: `note:${id}`, kind: 'note', itemId: id, position: id, parentId: null });
 const relation = (sourceId, targetId) => ({ sourceId, targetId });
+const average = values => values.reduce((sum, value) => sum + value, 0) / values.length;
+const normalizedDistance = (points, a, b, width = 212, height = 76) => Math.hypot(
+  (points.get(a).x - points.get(b).x) / (width + 52),
+  (points.get(a).y - points.get(b).y) / (height + 60));
+
 function assertSeparated(points, width = 212, height = 76) {
-  const values = [...points.values()];
-  for (let i = 0; i < values.length; i++) {
-    assert.ok(Number.isFinite(values[i].x) && Number.isFinite(values[i].y));
-    assert.ok(Math.abs(values[i].x) <= 100000 && Math.abs(values[i].y) <= 100000);
-    for (let j = i + 1; j < values.length; j++) {
-      assert.ok(Math.abs(values[i].x - values[j].x) >= width + 52 || Math.abs(values[i].y - values[j].y) >= height + 60,
-        `rectangles ${i} and ${j} need visible space between them`);
+  const entries = [...points];
+  for (let i = 0; i < entries.length; i++) {
+    const [key, point] = entries[i];
+    assert.ok(Number.isFinite(point.x) && Number.isFinite(point.y), `${key} needs finite coordinates`);
+    assert.ok(Math.abs(point.x) <= 100000 && Math.abs(point.y) <= 100000);
+    for (let j = i + 1; j < entries.length; j++) {
+      const [otherKey, other] = entries[j];
+      assert.ok(Math.abs(point.x - other.x) >= width + 24 - 1e-6 || Math.abs(point.y - other.y) >= height + 24 - 1e-6,
+        `${key} and ${otherKey} need at least 24px of visible space between their rectangles`);
     }
   }
 }
-const gridDistance = (points, a, b) => Math.abs(points.get(a).x - points.get(b).x) / 264 + Math.abs(points.get(a).y - points.get(b).y) / 136;
 
-test('an isolated related pair stays adjacent despite distant ids', () => {
+test('an isolated related pair stays close despite distant ids', () => {
   const points = arrange([note(999), note(1)], [relation(1, 999)]);
   assert.equal(points.size, 2);
-  assert.equal(gridDistance(points, 'note:1', 'note:999'), 1);
+  assert.ok(normalizedDistance(points, 'note:1', 'note:999') <= 3);
   assertSeparated(points);
 });
 
-test('a chain follows its connections rather than numeric id order', () => {
+test('a long chain follows its connections and spreads its distant ends apart', () => {
   const path = [8, 1, 14, 3, 12, 5, 10, 7, 9, 2, 13, 4, 11, 6, 15];
   const relations = path.slice(1).map((id, index) => relation(path[index], id));
   const points = arrange(path.map(note), relations);
-  const lengths = relations.map(edge => gridDistance(points, `note:${edge.sourceId}`, `note:${edge.targetId}`));
-  assert.ok(Math.max(...lengths) <= 4);
-  assert.ok(lengths.reduce((sum, value) => sum + value, 0) / lengths.length <= 2.5);
+  const lengths = relations.map(edge => normalizedDistance(points, `note:${edge.sourceId}`, `note:${edge.targetId}`));
+  assert.ok(Math.max(...lengths) <= 2.5 * average(lengths), 'a chain should not hide a single very long connection');
+  assert.ok(normalizedDistance(points, `note:${path[0]}`, `note:${path.at(-1)}`) >= 4 * average(lengths),
+    'unrelated ends of a long chain must not fold back into the same filled block');
   assertSeparated(points);
 });
 
-test('a star keeps its hub near its eight neighbors in a compact block', () => {
-  const nodes = Array.from({ length: 9 }, (_, index) => note(index + 1));
+test('a star has a central hub and distinct outward branches rather than stacked spokes', () => {
+  const nodes = Array.from({ length: 13 }, (_, index) => note(index + 1));
   const relations = nodes.slice(1).map(node => relation(1, node.itemId));
-  const points = arrange(nodes, relations);
-  const total = nodes.slice(1).reduce((sum, node) => sum + gridDistance(points, 'note:1', node.key), 0);
-  assert.ok(total <= 12);
+  const points = arrange(nodes, relations), hub = points.get('note:1');
+  const branches = nodes.slice(1).map(node => ({
+    x: (points.get(node.key).x - hub.x) / 264,
+    y: (points.get(node.key).y - hub.y) / 136
+  }));
+  const radius = average(branches.map(point => Math.hypot(point.x, point.y)));
+  const centroidOffset = Math.hypot(average(branches.map(point => point.x)), average(branches.map(point => point.y)));
+  assert.ok(centroidOffset < radius * 0.3, 'the hub should remain near the center of its leaves');
+  const angles = branches.map(point => Math.atan2(point.y, point.x)).sort((a, b) => a - b);
+  const gaps = angles.map((angle, index) => (angles[(index + 1) % angles.length] - angle + Math.PI * 2) % (Math.PI * 2));
+  assert.ok(Math.min(...gaps) >= Math.PI / 24, 'spokes should not share the same direction and conceal one another');
+  assert.ok(Math.max(...gaps) <= Math.PI / 2, 'branches should surround the hub rather than collect on one side');
   assertSeparated(points);
 });
 
-test('separate connected components occupy distinct blocks while their own pairs stay close', () => {
+test('separate connected components leave more distance between groups than within their pairs', () => {
   const nodes = Array.from({ length: 24 }, (_, index) => note(index + 1));
   const relations = Array.from({ length: 12 }, (_, index) => relation(index + 1, index + 13));
   const points = arrange(nodes, relations);
-  for (const edge of relations) assert.equal(gridDistance(points, `note:${edge.sourceId}`, `note:${edge.targetId}`), 1);
+  for (const edge of relations) {
+    const own = normalizedDistance(points, `note:${edge.sourceId}`, `note:${edge.targetId}`);
+    const outsiders = nodes.filter(node => node.itemId !== edge.sourceId && node.itemId !== edge.targetId);
+    const nearestOther = Math.min(...outsiders.map(node => Math.min(
+      normalizedDistance(points, `note:${edge.sourceId}`, node.key),
+      normalizedDistance(points, `note:${edge.targetId}`, node.key))));
+    assert.ok(own < nearestOther, 'connected pairs should be identifiable as separate groups');
+  }
   assertSeparated(points);
 });
 
@@ -61,37 +84,62 @@ test('without relations, all notes still receive compact distinct positions', ()
   assert.ok(Math.max(...values.map(point => point.x)) - Math.min(...values.map(point => point.x)) < 264 * 20);
 });
 
-test('folder membership contributes real proximity without mutating parent ids or relation data', () => {
+test('folder membership contributes proximity without mutating inputs', () => {
   const folder = { key: 'folder:3', kind: 'folder', itemId: 3, position: 0, parentId: null };
   const nodes = Object.freeze([Object.freeze(folder), Object.freeze({ ...note(19), parentId: 3 })]);
   const relations = Object.freeze([]);
   const points = arrange(nodes, relations);
-  assert.equal(gridDistance(points, 'folder:3', 'note:19'), 1);
+  assert.ok(normalizedDistance(points, 'folder:3', 'note:19') <= 4);
   assert.equal(nodes[1].parentId, 3);
   assert.deepEqual(relations, []);
+  assertSeparated(points);
+});
+
+test('manual relationship groups remain recognizable inside one shared folder', () => {
+  const folder = { key: 'folder:1', kind: 'folder', itemId: 1, position: 0, parentId: null };
+  const notes = Array.from({ length: 12 }, (_, index) => ({ ...note(index + 1), parentId: 1 }));
+  const groups = [[1, 4, 7, 10], [2, 5, 8, 11], [3, 6, 9, 12]];
+  const relations = groups.flatMap(group => group.flatMap((id, index) => group.slice(index + 1).map(other => relation(id, other))));
+  const points = arrange([folder, ...notes], relations);
+  for (const group of groups) {
+    const inside = group.flatMap((id, index) => group.slice(index + 1).map(other => normalizedDistance(points, `note:${id}`, `note:${other}`)));
+    const outside = group.flatMap(id => notes.filter(other => !group.includes(other.itemId)).map(other => normalizedDistance(points, `note:${id}`, other.key)));
+    assert.ok(average(inside) < 0.7 * average(outside),
+      `manual group ${group.join(',')} should be noticeably tighter than its weak shared-folder connections`);
+  }
   assertSeparated(points);
 });
 
 test('node and relation input order, duplicate edges, and undirected endpoints do not change the layout', () => {
   const nodes = Array.from({ length: 12 }, (_, index) => note(index + 1));
   const relations = [relation(1, 4), relation(4, 9), relation(9, 2), relation(3, 7), relation(3, 8)];
+  const snapshot = structuredClone({ nodes, relations });
   const first = arrange(nodes, relations);
   const reversed = relations.toReversed().map(edge => relation(edge.targetId, edge.sourceId));
   assert.deepEqual(arrange(nodes.toReversed(), [...reversed, relation(1, 4)]), first);
   assert.deepEqual(arrange(nodes, relations), first);
+  assert.deepEqual({ nodes, relations }, snapshot);
 });
 
-test('horizontal layout turns the grid axes without changing the vertical result or its inputs', () => {
+test('horizontal layout turns normalized axes without changing the vertical result or its inputs', () => {
   const nodes = [note(1), note(2), note(3), note(4), note(5), note(6)];
   const relations = [relation(1, 2), relation(2, 3), relation(2, 4)];
   const vertical = arrange(nodes, relations), snapshot = structuredClone(vertical);
   const horizontal = arrange(nodes, relations, { direction: 'horizontal' });
   assert.deepEqual(vertical, snapshot);
   for (const [key, point] of horizontal) {
-    assert.equal(point.x / 264, vertical.get(key).y / 136);
-    assert.equal(point.y / 136, vertical.get(key).x / 264);
+    assert.ok(Math.abs(point.x / 264 - vertical.get(key).y / 136) < 1e-8);
+    assert.ok(Math.abs(point.y / 136 - vertical.get(key).x / 264) < 1e-8);
   }
   assertSeparated(horizontal);
+});
+
+test('custom note dimensions still leave visible room in both orientations', () => {
+  const nodes = Array.from({ length: 20 }, (_, index) => note(index + 1));
+  const relations = nodes.slice(1).map(node => relation(1, node.itemId));
+  for (const direction of ['vertical', 'horizontal']) {
+    assertSeparated(arrange(nodes, relations, { direction, nodeWidth: 280, nodeHeight: 110 }), 280, 110);
+  }
 });
 
 test('empty graphs and dangling relations do not manufacture nodes or edges', () => {
@@ -115,4 +163,86 @@ test('a thousand nodes including dense stars, cycles, and disconnected notes do 
   const points = arrange(nodes, relations);
   assert.equal(points.size, 1000);
   assertSeparated(points);
+});
+
+test('a thousand-node chain and closed ring remain finite, within canvas bounds, and separated', () => {
+  const nodes = Array.from({ length: 1000 }, (_, index) => note(index + 1));
+  const chain = nodes.slice(1).map(node => relation(node.itemId - 1, node.itemId));
+  for (const relations of [chain, [...chain, relation(1000, 1)]]) {
+    const points = arrange(nodes, relations);
+    assert.equal(points.size, nodes.length);
+    assertSeparated(points);
+  }
+});
+
+// An imported library's structure only: no note titles, bodies, or saved coordinates.
+const libraryNodes = [
+  ...[[3, null, 2], [4, 3, 1], [5, 3, 2], [6, 3, 3], [7, 3, 4], [8, 7, 1], [9, 3, 5]]
+    .map(([itemId, parentId, position]) => ({ key: `folder:${itemId}`, kind: 'folder', itemId, parentId, position })),
+  ...[[12, 4], [13, 5], [14, 5], [15, 5], [16, 5], [17, 6], [18, 6], [19, 6], [20, 7], [21, 7],
+    [22, 8], [23, 8], [24, 8], [25, 8], [26, 9], [27, 9], [28, 9], [29, 9], [30, 4], [31, 4]]
+    .map(([id, parentId]) => ({ ...note(id), parentId }))
+];
+const libraryRelations = [[13, 14], [13, 15], [15, 20], [16, 21], [17, 18], [18, 19], [19, 25], [20, 21],
+  [20, 29], [21, 22], [22, 23], [23, 28], [24, 28], [26, 27], [28, 29]].map(([a, b]) => relation(a, b));
+
+// Independently sample the SVG's settled cubic curves, including folder and note-link ports.
+function countCurveObstructions(nodes, relations, points, direction) {
+  const width = 212, height = 76;
+  const side = port => direction === 'horizontal'
+    ? { in: 'left', out: 'right', left: 'top', right: 'bottom' }[port]
+    : { in: 'top', out: 'bottom', left: 'left', right: 'right' }[port];
+  const offset = { top: [width / 2, 0], bottom: [width / 2, height], left: [0, height / 2], right: [width, height / 2] };
+  const vector = { top: [0, -1], bottom: [0, 1], left: [-1, 0], right: [1, 0] };
+  const edges = nodes.filter(node => node.parentId != null)
+    .map(node => ({ source: `folder:${node.parentId}`, target: node.key, hierarchy: true }))
+    .concat(relations.map(edge => ({ source: `note:${edge.sourceId}`, target: `note:${edge.targetId}` })));
+  let count = 0;
+  for (const edge of edges) {
+    const source = points.get(edge.source), target = points.get(edge.target);
+    const axis = direction === 'horizontal' ? 'y' : 'x';
+    const ports = edge.hierarchy ? ['out', 'in'] : source[axis] <= target[axis] ? ['right', 'left'] : ['left', 'right'];
+    const from = side(ports[0]), to = side(ports[1]);
+    const a = { x: source.x + offset[from][0], y: source.y + offset[from][1] };
+    const b = { x: target.x + offset[to][0], y: target.y + offset[to][1] };
+    const vertical = from === 'bottom' || from === 'top';
+    const distance = Math.min(180, Math.max(vertical ? 40 : 55, Math.abs(vertical ? b.y - a.y : b.x - a.x) * .45));
+    const c = { x: a.x + vector[from][0] * distance, y: a.y + vector[from][1] * distance };
+    const d = { x: b.x + vector[to][0] * distance, y: b.y + vector[to][1] * distance };
+    const samples = Array.from({ length: 383 }, (_, i) => {
+      const t = (i + 1) / 384, u = 1 - t;
+      return { x: u ** 3 * a.x + 3 * u ** 2 * t * c.x + 3 * u * t ** 2 * d.x + t ** 3 * b.x,
+        y: u ** 3 * a.y + 3 * u ** 2 * t * c.y + 3 * u * t ** 2 * d.y + t ** 3 * b.y };
+    });
+    for (const node of nodes) {
+      if (node.key === edge.source || node.key === edge.target) continue;
+      const rect = points.get(node.key);
+      if (samples.some(p => p.x > rect.x && p.x < rect.x + width && p.y > rect.y && p.y < rect.y + height)) count++;
+    }
+  }
+  return count;
+}
+
+for (const direction of ['vertical', 'horizontal']) {
+  test(`mixed folder and note relationships limit curves crossing unrelated cards (${direction})`, () => {
+    const points = arrange(libraryNodes, libraryRelations, { direction });
+    const obstructions = countCurveObstructions(libraryNodes, libraryRelations, points, direction);
+    assert.ok(obstructions <= 8, `expected at most 8 curve/node obstructions, found ${obstructions}`);
+    assertSeparated(points);
+  });
+}
+
+test('mixed-library refinement keeps deterministic inputs and normalized direction transposition', () => {
+  const original = structuredClone({ nodes: libraryNodes, relations: libraryRelations });
+  const reversed = libraryRelations.toReversed().map(edge => relation(edge.targetId, edge.sourceId));
+  const vertical = arrange(libraryNodes, libraryRelations);
+  assert.deepEqual(arrange(libraryNodes.toReversed(), [...reversed, ...libraryRelations]), vertical);
+  const horizontal = arrange(libraryNodes, libraryRelations, { direction: 'horizontal' });
+  for (const [key, point] of horizontal) {
+    assert.ok(Math.abs(point.x / 264 - vertical.get(key).y / 136) < 1e-8);
+    assert.ok(Math.abs(point.y / 136 - vertical.get(key).x / 264) < 1e-8);
+  }
+  assert.deepEqual({ nodes: libraryNodes, relations: libraryRelations }, original);
+  assertSeparated(vertical);
+  assertSeparated(horizontal);
 });
