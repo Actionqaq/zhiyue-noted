@@ -20,6 +20,8 @@
     <Compile Include="App.cs" />
     <Compile Include="AppDialog.cs" />
     <Compile Include="FileStore.cs" />
+    <Compile Include="ReadingExport.cs" />
+    <Compile Include="ReadingImport.cs" />
     <EmbeddedResource Include="Assets\zhiyue.ico" LogicalName="StudyReviewDesktop.zhiyue.ico" />
     <Content Include="www\**\*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

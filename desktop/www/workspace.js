@@ -5,18 +5,43 @@ import { createWorkspaceMemory } from './workspace-memory.js';
 import { createEditorRelations } from './editor-relations.js';
 import { createFolderProperties } from './folder-properties.js';
 import { matchesSearch, searchRank, appendSearchHighlights, searchSnippet } from './search-utils.js';
+import { createReadingSearch } from './reading-search.js';
+import { parseNoteLinks } from './note-links.js';
+import { createEditorNoteLinks } from './editor-note-links.js';
+import { createReadingExport } from './reading-export.js';
+import { createReadingImport } from './reading-import.js';
 
 const $ = id => document.getElementById(id);
+const noteBodyLimitBytes = 1024 * 1024;
+const textEncoder = new TextEncoder();
 const state = { cards: [], chapters: [], folder: 'all', note: null, busy: false, loaded: false, view: 'files', reviewId: null, collapsed: new Set(), read: 0, detailRead: 0, editorVersion: 0, editor: null, drag: null };
 let objectUrl = null;
 let searchTimer = null;
+let searchComposing = false;
 let messageTimer = null;
 let relatedRead = 0;
+const readingPane = document.querySelector('.reading-pane');
+const readingPositions = new Map();
+const readingSearch = createReadingSearch({ getCards: () => state.cards, onOpenLink: openInlineNote });
+const noteTextCache = new WeakMap();
+const noteLinkHistory = [];
+let navigatingLink = false;
+let linkInteraction = 0;
+for (const event of ['pointerdown', 'wheel', 'keydown']) document.addEventListener(event, () => { if (navigatingLink) linkInteraction++; }, { passive: true });
+let renderedSearchQuery = '';
+let readingInteraction = 0;
+for (const event of ['pointerdown', 'wheel', 'keydown']) readingPane.addEventListener(event, () => { readingInteraction++; }, { passive: true });
 const folderAnimations = new Map();
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 let workspaceMemory;
 const editorRelations = createEditorRelations({ getCards: () => state.cards, folderPath });
 const folderProperties = createFolderProperties();
+createEditorNoteLinks({ getCards: () => state.cards, getEditorId: () => state.editor?.id ?? null, folderPath });
+const readingExport = createReadingExport({ getCards: () => state.cards, getFolders: () => state.chapters,
+  getCurrentNoteId: () => state.note?.id ?? null, getCurrentFolder: () => state.folder,
+  isBusy: () => state.busy || !state.loaded, notify: message });
+const readingImport = createReadingImport({ isBusy: () => state.busy || !state.loaded,
+  notify: message, onImported: showImportedFolder });
 const drafts = createEditorDrafts({ getEditor: () => state.editor, getValues: editorValues,
   getCards: () => state.cards, getFolders: () => state.chapters, isBusy: () => state.busy,
   openEditor, openSavedNote: openNoteInFolder, status: editorMessage, notify: message });
@@ -72,6 +97,16 @@ function editorMessage(text, isError = false) {
   $('editor-message').textContent = text;
   $('editor-message').classList.toggle('error', isError);
 }
+function updateBodySize() {
+  const bytes = textEncoder.encode($('body-input').value).length;
+  const excess = bytes - noteBodyLimitBytes;
+  $('body-size').textContent = excess > 0
+    ? `正文超过 1 MiB 上限，多出 ${excess.toLocaleString('zh-CN')} 字节；请拆分为多篇笔记。`
+    : `正文容量 ${(bytes / 1024).toLocaleString('zh-CN', { maximumFractionDigits: 1 })} / 1,024 KiB（1 MiB）`;
+  $('body-size').classList.toggle('error', excess > 0);
+  $('body-input').setAttribute('aria-invalid', String(excess > 0));
+  return bytes <= noteBodyLimitBytes;
+}
 function reason(response, fallback = '本地数据读写未完成，请重新读取后核对。') {
   if (response.status === 400) return '输入内容不符合要求，请检查名称、正文或所选图片。';
   if (response.status === 404) return '这条笔记或文件夹已不存在，请重新读取后选择。';
@@ -93,10 +128,20 @@ function setBusy(value) {
   folderProperties.setBusy(value);
   if (value) closeContextMenu();
   $('editor-fields').disabled = value;
-  for (const id of ['new-note', 'empty-create', 'new-folder', 'save-note', 'close-editor', 'save-folder', 'close-folder', 'cancel-folder', 'folder-name', 'edit-note', 'delete-note', 'folder-up', 'folder-down', 'rename-folder', 'delete-folder']) $(id).disabled = value;
+  for (const id of ['new-note', 'empty-create', 'new-folder', 'save-note', 'close-editor', 'insert-note-link', 'import-reading-button', 'export-reading-button', 'save-folder', 'close-folder', 'cancel-folder', 'folder-name', 'edit-note', 'delete-note', 'folder-up', 'folder-down', 'rename-folder', 'delete-folder']) $(id).disabled = value;
   document.querySelectorAll('[draggable]').forEach(element => { element.draggable = !value; });
   for (const id of ['note-form', 'folder-form', 'move-form']) $(id).setAttribute('aria-busy', String(value));
   if (!value) renderFolderTools();
+  updateLinkBack();
+}
+function noteText(card) {
+  if (!card) return '';
+  let cached = noteTextCache.get(card);
+  if (!cached || cached.answer !== card.answer) {
+    cached = { answer: card.answer, text: parseNoteLinks(card.answer).text };
+    noteTextCache.set(card, cached);
+  }
+  return cached.text;
 }
 function folderPath(id) {
   if (id === null || id === undefined) return '未归类';
@@ -152,6 +197,10 @@ function renderTree() {
   for (const animation of folderAnimations.values()) animation.cancel();
   folderAnimations.clear();
   const tree = $('folder-tree');
+  const focused = document.activeElement;
+  const focusedRow = tree.contains(focused) ? focused.closest('.folder-row, .tree-note-button') : null;
+  const focusSelector = focusedRow?.matches('.tree-note-button') ? `.tree-note-button[data-id="${focusedRow.dataset.id}"]`
+    : focusedRow ? `.folder-row[data-id="${focusedRow.dataset.id}"] .${focused.matches('.folder-toggle') ? 'folder-toggle' : 'folder-open'}` : null;
   tree.replaceChildren();
   const visited = new Set();
   function renderTreeNote(card, depth, parent) {
@@ -236,6 +285,10 @@ function renderTree() {
   $('unfiled-count').textContent = String(unfiledCount);
   $('unfiled-count').title = `未放入文件夹的 ${unfiledCount} 篇笔记，不受搜索和分类筛选影响`;
   renderFolderTools();
+  if (focusSelector && !focused.isConnected && document.activeElement === document.body) {
+    const replacement = tree.querySelector(focusSelector);
+    (replacement && !replacement.disabled ? replacement : tree).focus({ preventScroll: true });
+  }
 }
 function renderFolderTools() {
   const selected = state.chapters.find(chapter => chapter.id === state.folder);
@@ -250,6 +303,7 @@ function renderFolderTools() {
   $('delete-folder').disabled = state.busy;
 }
 function chooseFolder(id, showList = true) {
+  rememberReadingPosition();
   state.detailRead++;
   state.folder = id;
   state.reviewId = null;
@@ -261,9 +315,12 @@ function chooseFolder(id, showList = true) {
 }
 function renderCategories() {
   const selected = $('category-filter').value;
+  const candidates = notesInCurrentFolder().filter(card => matchesSearch({ title: card.question, body: noteText(card) }, $('search-input').value, $('search-field').value));
+  const counts = new Map();
+  for (const card of candidates) counts.set(card.category, (counts.get(card.category) || 0) + 1);
   const values = [...new Set(state.cards.map(card => card.category).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN'));
-  $('category-filter').replaceChildren(new Option('全部分类', ''));
-  for (const value of values) $('category-filter').add(new Option(value, value));
+  $('category-filter').replaceChildren(new Option(`全部分类 · ${candidates.length}`, ''));
+  for (const value of values) $('category-filter').add(new Option(`${value} · ${counts.get(value) || 0}`, value));
   if (selected && !values.includes(selected)) $('category-filter').add(new Option(`${selected}（暂无笔记）`, selected));
   $('category-filter').value = selected;
 }
@@ -282,13 +339,43 @@ function filteredNotes() {
   const keyword = $('search-input').value.trim();
   const category = $('category-filter').value;
   const field = $('search-field').value;
-  return notesInCurrentFolder().filter(card => (!category || card.category === category)
-    && matchesSearch({ title: card.question, body: card.answer }, keyword, field))
-    .sort((a, b) => searchRank({ title: a.question, body: a.answer }, keyword, field) - searchRank({ title: b.question, body: b.answer }, keyword, field) || a.id - b.id);
+  return notesInCurrentFolder().filter(card => !category || card.category === category)
+    .map(card => ({ card, rank: searchRank({ title: card.question, body: noteText(card) }, keyword, field) }))
+    .filter(item => item.rank !== null)
+    .sort((a, b) => a.rank - b.rank || a.card.id - b.card.id).map(item => item.card);
+}
+function renderSearchControls(cards) {
+  const keyword = $('search-input').value.trim();
+  const category = $('category-filter').value;
+  const folder = state.chapters.find(item => item.id === state.folder);
+  const scope = folder ? folderPath(folder.id) : state.folder === null ? '未归类' : '全部笔记';
+  $('search-scope-label').textContent = `范围：${scope}${folder && $('search-descendants').checked ? '（含子文件夹）' : ''}`;
+  $('search-scope-label').title = $('search-scope-label').textContent;
+  $('search-all').hidden = state.folder === 'all';
+  $('clear-search').hidden = !keyword;
+  const chips = $('active-filters');
+  const focusedKey = chips.contains(document.activeElement) ? document.activeElement.dataset.filter : null;
+  chips.replaceChildren();
+  function chip(key, label, reset) {
+    const button = node('button', 'filter-chip', `${label} ×`);
+    button.type = 'button'; button.dataset.filter = key;
+    button.title = `清除${label}`; button.setAttribute('aria-label', button.title);
+    button.addEventListener('click', () => { reset(); refreshFilteredSelection(); $('search-input').focus({ preventScroll: true }); });
+    chips.append(button);
+  }
+  if (category) chip('category', `分类：${category}`, () => { $('category-filter').value = ''; });
+  if ($('search-field').value !== 'all') chip('field', $('search-field').selectedOptions[0].textContent, () => { $('search-field').value = 'all'; });
+  if (folder && $('search-descendants').checked) chip('descendants', '含子文件夹', () => { $('search-descendants').checked = false; });
+  chips.hidden = !chips.childElementCount;
+  if (focusedKey && document.activeElement === document.body) chips.querySelector(`[data-filter="${focusedKey}"]`)?.focus({ preventScroll: true });
+  const globalCount = state.folder === 'all' ? 0 : state.cards.filter(card => (!category || card.category === category) && matchesSearch({ title: card.question, body: noteText(card) }, keyword, $('search-field').value)).length;
+  $('empty-search-all').hidden = cards.length > 0 || !globalCount;
+  $('empty-search-all').textContent = `搜索全部笔记 · ${globalCount} 篇`;
+  $('empty-clear-filters').hidden = cards.length > 0 || !Boolean(keyword || category || $('search-field').value !== 'all');
 }
 function clearBlockingFilters(card) {
   const keyword = $('search-input').value.trim();
-  if (!matchesSearch({ title: card.question, body: card.answer }, keyword, $('search-field').value)) $('search-input').value = '';
+  if (!matchesSearch({ title: card.question, body: noteText(card) }, keyword, $('search-field').value)) $('search-input').value = '';
   if ($('category-filter').value && $('category-filter').value !== card.category) $('category-filter').value = '';
 }
 function expandFolderAncestors(id) {
@@ -299,36 +386,102 @@ function expandFolderAncestors(id) {
     id = state.chapters.find(chapter => chapter.id === id)?.parentId ?? null;
   }
 }
-async function openNoteInFolder(id) {
+async function openNoteInFolder(id, position) {
   const card = state.cards.find(item => item.id === id);
   if (!card) return false;
-  const restoreTreeFocus = $('folder-tree').contains(document.activeElement);
   clearBlockingFilters(card);
   expandFolderAncestors(card.chapterId);
   setView('files');
   chooseFolder(card.chapterId ?? null, false);
-  const opened = await selectNote(id);
-  if (opened && restoreTreeFocus && state.note?.id === id && document.activeElement === document.body) $('folder-tree').querySelector(`.tree-note-button[data-id="${id}"]`)?.focus({ preventScroll: true });
+  const opened = await selectNote(id, true, position);
   return opened;
 }
+function linkContext() {
+  return state.note ? { id: state.note.id, folder: state.folder, query: $('search-input').value,
+    category: $('category-filter').value, field: $('search-field').value, descendants: $('search-descendants').checked,
+    scroll: readingPane.scrollTop } : null;
+}
+function updateLinkBack() {
+  const source = noteLinkHistory.at(-1);
+  $('back-note-link').hidden = !source || !state.note;
+  $('back-note-link').disabled = navigatingLink || state.busy;
+  $('back-note-link').title = source ? `返回：${state.cards.find(card => card.id === source.id)?.question || '来源笔记'}` : '';
+}
+async function restoreLinkContext(context) {
+  const card = state.cards.find(item => item.id === context.id);
+  if (!card) { message('来源笔记已被删除。', true); return false; }
+  $('search-input').value = context.query; $('search-field').value = context.field;
+  $('search-descendants').checked = context.descendants;
+  renderCategories(); $('category-filter').value = context.category;
+  const folder = context.folder === 'all' || context.folder === null || state.chapters.some(item => item.id === context.folder) ? context.folder : 'all';
+  chooseFolder(folder, false);
+  if (!filteredNotes().some(item => item.id === card.id)) { clearBlockingFilters(card); chooseFolder(card.chapterId ?? null, false); }
+  const interaction = linkInteraction;
+  const opened = await selectNote(card.id, false, context.scroll);
+  if (opened && state.note?.id === card.id && interaction === linkInteraction && state.view === 'files') {
+    $('files-view').classList.add('reading');
+    readingPane.scrollTo({ top: context.scroll, behavior: 'instant' });
+    $('note-title').focus({ preventScroll: true }); workspaceMemory?.remember();
+  }
+  return opened;
+}
+async function openInlineNote(id) {
+  if (state.busy || navigatingLink || id === state.note?.id) return;
+  if (!state.cards.some(card => card.id === id)) { message('这条链接的目标笔记已被删除。', true); return; }
+  const source = linkContext();
+  if (!source) return;
+  navigatingLink = true; updateLinkBack(); clearTimeout(searchTimer);
+  rememberReadingPosition();
+  $('search-input').value = ''; $('category-filter').value = ''; $('search-field').value = 'all';
+  try {
+    const interaction = linkInteraction;
+    const pending = openNoteInFolder(id, 0), requestVersion = state.detailRead;
+    const opened = await pending;
+    if (requestVersion !== state.detailRead) return;
+    if (opened && state.note?.id === id) {
+      noteLinkHistory.push(source);
+      if (noteLinkHistory.length > 50) noteLinkHistory.shift();
+      if (interaction === linkInteraction && state.view === 'files' && $('files-view').classList.contains('reading')) {
+        readingPane.scrollTo({ top: 0, behavior: 'instant' }); $('note-title').focus({ preventScroll: true });
+      }
+      workspaceMemory?.remember();
+    } else await restoreLinkContext(source);
+  } finally { navigatingLink = false; updateLinkBack(); }
+}
+$('back-note-link').addEventListener('click', async () => {
+  if (state.busy || navigatingLink || !noteLinkHistory.length) return;
+  navigatingLink = true; updateLinkBack(); clearTimeout(searchTimer);
+  const source = noteLinkHistory.at(-1);
+  const fallback = linkContext(), interaction = linkInteraction;
+  try {
+    const pending = restoreLinkContext(source), requestVersion = state.detailRead;
+    const opened = await pending;
+    if (opened || !state.cards.some(card => card.id === source.id)) noteLinkHistory.pop();
+    else if (fallback && requestVersion === state.detailRead && interaction === linkInteraction) await restoreLinkContext(fallback);
+  }
+  finally { navigatingLink = false; updateLinkBack(); }
+});
 function renderNotes() {
   closeContextMenu();
+  const keyword = $('search-input').value.trim();
+  const leavingSearch = Boolean(renderedSearchQuery) && !keyword;
+  if (!renderedSearchQuery && keyword) rememberReadingPosition();
+  renderCategories();
   const cards = filteredNotes();
   if (state.note && !cards.some(card => card.id === state.note.id)) clearDetail(false);
   const folder = state.chapters.find(chapter => chapter.id === state.folder);
   $('list-heading').textContent = folder ? folder.name : state.folder === null ? '未归类' : '全部笔记';
-  const keyword = $('search-input').value.trim();
   const category = $('category-filter').value;
   const hasFilters = Boolean(keyword || category);
   $('list-count').textContent = hasFilters ? `${cards.length} / ${notesInCurrentFolder().length} 篇` : `${cards.length} 篇`;
   $('list-count').title = hasFilters ? '匹配笔记数 / 当前文件夹范围内的笔记总数' : '当前文件夹范围内的笔记总数';
   $('search-descendants').disabled = !folder;
-  const scopeText = folder ? ($('search-descendants').checked ? '包含此文件夹及全部子文件夹的笔记。' : '显示直接存放于此文件夹的笔记。') : state.folder === null ? '还没有放入文件夹的笔记。' : '所有值得留下的想法。';
-  const fieldLabel = $('search-field').selectedOptions[0].textContent;
-  const filters = [category ? `分类：${category}` : '', keyword ? `${fieldLabel}：${keyword}` : ''].filter(Boolean);
-  $('list-context').textContent = scopeText + (filters.length ? ` 当前筛选：${filters.join('；')}。` : '');
+  $('list-context').textContent = keyword ? `找到 ${cards.length} 篇 · 标题更贴近的优先` : category ? `此分类下 ${cards.length} 篇笔记` : folder ? '按文件夹整理，也可以输入关键词查找。' : '所有值得留下的想法。';
   $('filter-active').textContent = category || $('search-field').value !== 'all' || folder && $('search-descendants').checked ? '· 已设置' : '';
+  renderSearchControls(cards);
   const list = $('note-list');
+  const focused = document.activeElement;
+  const focusedId = list.contains(focused) ? focused.closest('.note-button')?.dataset.id : null;
   list.replaceChildren();
   for (const card of cards) {
     const item = node('li', 'note-item');
@@ -344,7 +497,7 @@ function renderNotes() {
     const excerpt = node('span', 'note-list-excerpt');
     appendSearchHighlights(title, card.question, $('search-field').value === 'body' ? '' : keyword);
     const bodyQuery = $('search-field').value === 'title' ? '' : keyword;
-    appendSearchHighlights(excerpt, searchSnippet(card.answer, bodyQuery), bodyQuery);
+    appendSearchHighlights(excerpt, searchSnippet(noteText(card), bodyQuery), bodyQuery);
     button.append(title, excerpt);
     const location = node('span', 'note-list-location', `文件夹：${folderPath(card.chapterId)}`);
     location.title = location.textContent;
@@ -359,12 +512,23 @@ function renderNotes() {
   $('list-empty').hidden = cards.length > 0;
   $('empty-title').textContent = hasFilters ? '没有匹配的笔记' : '这里还没有笔记';
   $('empty-hint').textContent = $('search-input').value.trim() || $('category-filter').value ? '试试其他关键词，或清除筛选。' : '点击“新建笔记”，写下第一个想法。';
+  if (state.note) {
+    readingSearch.render(state.note, keyword, $('search-field').value);
+    if (leavingSearch) readingPane.scrollTop = readingPositions.get(state.note.id) ?? 0;
+  }
+  renderedSearchQuery = keyword;
+  updateLinkBack();
   document.querySelectorAll('.tree-note-button').forEach(button => {
     const selected = Number(button.dataset.id) === state.note?.id;
     button.classList.toggle('selected', selected);
     button.setAttribute('aria-pressed', String(selected));
   });
   if (state.view === 'review') renderReview();
+  if (focusedId && !focused.isConnected && document.activeElement === document.body) {
+    const replacement = list.querySelector(`.note-button[data-id="${focusedId}"]`);
+    const target = replacement?.getClientRects().length ? replacement : list.getClientRects().length ? list : $('note-title');
+    target.focus({ preventScroll: true });
+  }
   workspaceMemory?.remember();
 }
 function renderReview() {
@@ -382,7 +546,7 @@ function renderReview() {
   $('review-reveal').setAttribute('aria-expanded', 'false');
   $('review-question').textContent = card?.question ?? '';
   $('review-category').textContent = card?.category ?? '';
-  $('review-answer').textContent = card?.answer ?? '';
+  $('review-answer').textContent = noteText(card);
   $('review-previous').disabled = index === 0;
   $('review-next').disabled = index >= cards.length - 1;
 }
@@ -416,14 +580,33 @@ async function reloadAll(preferredId = state.note?.id ?? null, { revealPreferred
     return false;
   }
 }
+async function showImportedFolder(result) {
+  if (!await reloadAll(null) || !state.chapters.some(folder => folder.id === result.folderId)) return false;
+  clearTimeout(searchTimer);
+  $('search-input').value = '';
+  $('category-filter').value = '';
+  $('search-field').value = 'all';
+  $('search-descendants').checked = true;
+  expandFolderAncestors(result.folderId);
+  setView('files');
+  chooseFolder(result.folderId);
+  renderCategories();
+  const first = filteredNotes()[0];
+  return first ? selectNote(first.id) : true;
+}
 function clearDetail(cancelPending = true) {
+  readingSearch.clear();
+  rememberReadingPosition();
   if (cancelPending) state.detailRead++;
   relatedRead++;
   state.note = null;
   $('note-detail').hidden = true; $('reading-empty').hidden = false;
   $('files-view').classList.remove('reading');
 }
-async function selectNote(id, reveal = true) {
+function rememberReadingPosition() {
+  if (!renderedSearchQuery && state.note && readingPane.getClientRects().length) readingPositions.set(state.note.id, readingPane.scrollTop);
+}
+async function selectNote(id, reveal = true, positionOverride) {
   if (!positiveId(Number(id)) || !filteredNotes().some(card => card.id === Number(id))) return false;
   const version = ++state.detailRead;
   try {
@@ -435,17 +618,26 @@ async function selectNote(id, reveal = true) {
     }
     const card = await response.json();
     if (version !== state.detailRead || !filteredNotes().some(item => item.id === card.id)) return false;
+    rememberReadingPosition();
+    const position = positionOverride ?? readingPositions.get(card.id) ?? 0;
+    const interaction = readingInteraction;
     state.note = card;
     $('note-detail').hidden = false; $('reading-empty').hidden = true;
     $('note-breadcrumb').textContent = folderPath(card.chapterId);
     $('note-category').textContent = card.category;
-    $('note-title').textContent = card.question;
-    $('note-body').textContent = card.answer;
     $('note-information').textContent = `笔记 #${card.id} · ${folderPath(card.chapterId)}`;
     $('note-cover').hidden = true; $('note-cover').removeAttribute('src');
     if (reveal) $('files-view').classList.add('reading');
+    readingPane.scrollTop = position;
     renderNotes();
     await Promise.all([loadCover(card.id, version), loadRelatedNotes(card.id)]);
+    if (version !== state.detailRead || state.note?.id !== card.id) return false;
+    const cover = $('note-cover');
+    if (!cover.hidden && !cover.complete) await cover.decode().catch(() => {});
+    if (version !== state.detailRead || state.note?.id !== card.id) return false;
+    if (interaction === readingInteraction) {
+      if (!(reveal && $('search-input').value.trim() && readingSearch.jumpToFirst())) readingPane.scrollTop = position;
+    }
     workspaceMemory?.remember();
     return true;
   } catch (error) {
@@ -607,6 +799,7 @@ async function openEditor(card = null, { properties = false, returnView = 'files
   editorRelations.prepare(card?.id ?? null);
   const initialValues = draft || values;
   $('title-input').value = initialValues.question; $('body-input').value = initialValues.answer; prepareCategoryPicker(initialValues.category);
+  updateBodySize();
   $('cover-input').value = ''; $('editor-cover').hidden = true; $('editor-cover').removeAttribute('src'); $('editor-more').open = properties || !initialValues.category;
   $('editor-heading').textContent = properties ? '编辑笔记属性' : card ? '编辑笔记' : '新建笔记';
   $('editor-location').textContent = folderPath(targetFolder);
@@ -657,6 +850,9 @@ async function saveNote(event, { keepOpen = false } = {}) {
   const editor = state.editor;
   if (!editor || state.busy) return;
   const values = editorValues();
+  if (!updateBodySize()) {
+    editorMessage('正文超限，尚未保存；输入仍保留在编辑器中。', true); return;
+  }
   if (!values.question.trim() || !values.answer.trim() || !values.category.trim()) {
     editorMessage('请填写标题和正文；分类也不能仅包含空格。', true); return;
   }
@@ -673,7 +869,11 @@ async function saveNote(event, { keepOpen = false } = {}) {
     if (!editor.id || editor.contentSaved !== serialized) {
       creating = !editor.id;
       const response = await request(editor.id ? `/cards/${editor.id}` : '/cards', writeOptions(editor.id ? 'PUT' : 'POST', values));
-      if (!response.ok) { creating = false; throw new Error(reason(response)); }
+      if (!response.ok) {
+        creating = false;
+        const failure = await response.json().catch(() => null);
+        throw new Error(typeof failure?.message === 'string' ? failure.message : reason(response));
+      }
       const saved = await response.json();
       if (!positiveId(saved.id)) throw new Error('保存结果无法确认，请重新读取笔记列表后核对。');
       editor.id = saved.id; editor.contentSaved = serialized; editor.baseline = serialized; editor.unknownCreate = false; creating = false;
@@ -865,6 +1065,7 @@ async function nudgeFolder(direction, id = state.folder) {
   if (direction > 0 && index < family.length - 1) await moveFolder(selected.id, selected.parentId ?? null, family[index + 2]?.id ?? null);
 }
 function setView(view) {
+  if (state.view === 'files' && view !== 'files') rememberReadingPosition();
   closeContextMenu();
   state.view = view;
   for (const name of ['files', 'graph', 'review']) {
@@ -1025,6 +1226,7 @@ $('close-editor').addEventListener('click', () => closeEditor());
 $('editor-dialog').addEventListener('cancel', event => { event.preventDefault(); closeEditor(); });
 $('note-form').addEventListener('submit', saveNote);
 $('title-input').addEventListener('input', resizeTitle);
+$('body-input').addEventListener('input', updateBodySize);
 $('category-select').addEventListener('change', chooseCategory);
 for (const id of ['title-input', 'body-input', 'category-input']) $(id).addEventListener('input', drafts.changed);
 $('related-notes-retry').addEventListener('click', () => { if (state.note) loadRelatedNotes(state.note.id); });
@@ -1046,20 +1248,50 @@ $('folder-dialog').addEventListener('cancel', event => { event.preventDefault();
 $('folder-up').addEventListener('click', () => nudgeFolder(-1));
 $('folder-down').addEventListener('click', () => nudgeFolder(1));
 function refreshFilteredSelection() {
+  clearTimeout(searchTimer);
   state.detailRead++;
   state.reviewId = null;
   renderNotes();
 }
-$('filter-form').addEventListener('submit', event => { event.preventDefault(); clearTimeout(searchTimer); refreshFilteredSelection(); });
-$('search-input').addEventListener('input', () => {
+function clearSearchFilters() {
+  $('search-input').value = ''; $('category-filter').value = ''; $('search-field').value = 'all'; $('search-descendants').checked = false;
+  refreshFilteredSelection(); $('search-input').focus({ preventScroll: true });
+}
+$('filter-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  if (searchComposing) return;
+  refreshFilteredSelection();
+  const first = filteredNotes()[0];
+  if (!$('search-input').value.trim() || !first) return;
+  const focused = document.activeElement;
+  if (await selectNote(first.id) && (document.activeElement === focused || document.activeElement === document.body)) $('note-title').focus({ preventScroll: true });
+});
+function scheduleSearch(event) {
+  if (searchComposing || event?.isComposing) return;
   state.detailRead++; state.reviewId = null;
   clearTimeout(searchTimer); searchTimer = setTimeout(renderNotes, 120);
+}
+$('search-input').addEventListener('compositionstart', () => { searchComposing = true; clearTimeout(searchTimer); });
+$('search-input').addEventListener('compositionend', () => { searchComposing = false; scheduleSearch(); });
+$('search-input').addEventListener('input', scheduleSearch);
+$('search-input').addEventListener('keydown', event => {
+  if (event.isComposing || searchComposing || event.keyCode === 229) return;
+  if (event.key === 'ArrowDown') {
+    event.preventDefault(); refreshFilteredSelection(); $('note-list').querySelector('.note-button')?.focus();
+  } else if (event.key === 'Escape') {
+    event.preventDefault(); $('search-input').value = ''; refreshFilteredSelection();
+  }
+});
+$('clear-search').addEventListener('click', () => {
+  $('search-input').value = ''; refreshFilteredSelection(); $('search-input').focus({ preventScroll: true });
 });
 $('category-filter').addEventListener('change', refreshFilteredSelection);
 $('search-field').addEventListener('change', refreshFilteredSelection);
 $('search-descendants').addEventListener('change', refreshFilteredSelection);
-$('clear-filters').addEventListener('click', () => {
-  clearTimeout(searchTimer); $('search-input').value = ''; $('category-filter').value = ''; $('search-field').value = 'all'; $('search-descendants').checked = false; refreshFilteredSelection();
+$('clear-filters').addEventListener('click', clearSearchFilters);
+$('empty-clear-filters').addEventListener('click', clearSearchFilters);
+for (const id of ['search-all', 'empty-search-all']) $(id).addEventListener('click', () => {
+  clearTimeout(searchTimer); chooseFolder('all'); $('search-input').focus({ preventScroll: true });
 });
 $('files-tab').addEventListener('click', () => setView('files'));
 $('graph-tab').addEventListener('click', () => setView('graph'));
@@ -1074,7 +1306,12 @@ $('review-previous').addEventListener('click', () => moveReview(-1));
 $('review-next').addEventListener('click', () => moveReview(1));
 $('review-open').addEventListener('click', () => { if (state.reviewId) { setView('files'); selectNote(state.reviewId); } });
 $('review-back-filters').addEventListener('click', () => setView('files'));
-$('back-to-list').addEventListener('click', () => $('files-view').classList.remove('reading'));
+$('back-to-list').addEventListener('click', () => { rememberReadingPosition(); $('files-view').classList.remove('reading'); });
+$('note-title').addEventListener('keydown', event => {
+  if (event.key === 'Tab' && !event.shiftKey) {
+    event.preventDefault(); $('edit-note').focus({ preventScroll: true });
+  }
+});
 $('settings-button').addEventListener('click', openSettings);
 $('close-settings').addEventListener('click', () => $('settings-dialog').close());
 document.addEventListener('keydown', event => {
@@ -1082,12 +1319,12 @@ document.addEventListener('keydown', event => {
   const key = event.key.toLowerCase();
   if (key === 's') {
     event.preventDefault();
-    if ($('editor-dialog').open && !event.repeat && !state.busy && $('note-form').reportValidity()) saveNote(event, { keepOpen: true });
+    if ($('editor-dialog').open && !document.querySelector('dialog[open]:not(#editor-dialog)') && !event.repeat && !state.busy && $('note-form').reportValidity()) saveNote(event, { keepOpen: true });
   } else if (key === 'f' && !document.querySelector('dialog[open]')) {
     event.preventDefault();
     if (state.busy) return;
     if (state.view === 'graph') { graph.focusSearch(); return; }
-    setView('files'); $('files-view').classList.remove('reading');
+    rememberReadingPosition(); setView('files'); $('files-view').classList.remove('reading');
     workspaceMemory?.setListHidden(false);
     $('search-input').focus(); $('search-input').select();
   }
@@ -1113,7 +1350,7 @@ window.addEventListener('beforeunload', event => {
   if (hasUnsavedChanges()) { event.preventDefault(); event.returnValue = ''; }
 });
 function hasUnsavedChanges() { return state.busy || editorDirty() || folderDirty() || Boolean(graph.hasUnsavedChanges?.()); }
-window.workspace = { reload: reloadAll, selectNote, openEditor, chooseFolder, setView, hasUnsavedChanges };
+window.workspace = { reload: reloadAll, selectNote, openEditor, chooseFolder, setView, hasUnsavedChanges, openReadingExport: () => readingExport.open(), openReadingImport: () => readingImport.open() };
 const sidebarNav = document.querySelector('.sidebar-nav');
 new ResizeObserver(() => {
   document.querySelector('.sidebar').style.setProperty('--sidebar-nav-height', `${sidebarNav.getBoundingClientRect().height}px`);

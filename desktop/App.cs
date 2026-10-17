@@ -68,6 +68,11 @@ namespace StudyReviewDesktop
         private bool mayClose;
         private bool checkingClose;
         private bool darkTheme;
+        private bool exportingReading;
+        private bool previewingImport;
+        private bool committingImport;
+        private string readingImportToken;
+        private ReadingImport.Document pendingReadingImport;
 
         public WorkspaceWindow(string directory, int debugPort)
         {
@@ -87,6 +92,14 @@ namespace StudyReviewDesktop
             var file = new ToolStripMenuItem("文件");
             file.DropDownItems.Add("打开数据文件夹", null, (sender, e) => Process.Start(new ProcessStartInfo(this.directory) { UseShellExecute = true }));
             file.DropDownItems.Add("备份知识库…", null, async (sender, e) => await Backup());
+            file.DropDownItems.Add("导出阅读版…", null, async (sender, e) => {
+                if (!checkingClose && view.CoreWebView2 != null)
+                    await view.CoreWebView2.ExecuteScriptAsync("window.workspace?.openReadingExport?.()");
+            });
+            file.DropDownItems.Add("导入知识库 HTML…", null, async (sender, e) => {
+                if (!checkingClose && view.CoreWebView2 != null)
+                    await view.CoreWebView2.ExecuteScriptAsync("window.workspace?.openReadingImport?.()");
+            });
             file.DropDownItems.Add(new ToolStripSeparator());
             file.DropDownItems.Add("退出", null, (sender, e) => Close());
             menu.Items.Add(file);
@@ -222,6 +235,48 @@ namespace StudyReviewDesktop
                 string path = message.ContainsKey("path") ? message["path"] as string : null;
                 object body = message.ContainsKey("body") ? message["body"] : null;
                 if (method == null || path == null) { Reply(id, 400, new { message = "请求内容无效" }); return; }
+                if (method == "POST" && path == "/import-reading/preview")
+                {
+                    if (previewingImport || committingImport) { Reply(id, 409, new { message = "已有导入操作正在进行，请完成后再试。" }); return; }
+                    previewingImport = true;
+                    object requestId = id;
+                    try { BeginInvoke(new Action(async () => await PreviewReadingImport(requestId))); }
+                    catch { previewingImport = false; throw; }
+                    return;
+                }
+                if (method == "POST" && (path == "/import-reading/commit" || path == "/import-reading/cancel"))
+                {
+                    var input = body as Dictionary<string, object>;
+                    string token = input != null && input.TryGetValue("token", out object rawToken) ? rawToken as string : null;
+                    if (string.IsNullOrEmpty(token)) { Reply(id, 400, new { message = "缺少导入预览编号。" }); return; }
+                    if (previewingImport || committingImport) { Reply(id, 409, new { message = "已有导入操作正在进行，请稍后再试。" }); return; }
+                    if (path.EndsWith("/cancel", StringComparison.Ordinal)) {
+                        if (string.Equals(token, readingImportToken, StringComparison.Ordinal)) { pendingReadingImport = null; readingImportToken = null; }
+                        Reply(id, 200, new { cancelled = true }); return;
+                    }
+                    if (pendingReadingImport == null || !string.Equals(token, readingImportToken, StringComparison.Ordinal)) { Reply(id, 409, new { message = "导入预览已失效，请重新选择 HTML 文件。" }); return; }
+                    committingImport = true;
+                    try {
+                        await writes.WaitAsync();
+                        try {
+                            if (checkingClose || mayClose || IsDisposed) { Reply(id, 409, new { message = "窗口正在关闭，未导入知识库。" }); return; }
+                            var result = await Task.Run(() => store.ImportReading(pendingReadingImport));
+                            if (result.status == 201) { pendingReadingImport = null; readingImportToken = null; }
+                            Reply(id, result.status, result.body);
+                        } finally { writes.Release(); }
+                    } finally { committingImport = false; }
+                    return;
+                }
+                if (method == "POST" && path == "/export-reading")
+                {
+                    if (exportingReading) { Reply(id, 409, new { message = "已有阅读版正在导出，请完成后再试。" }); return; }
+                    exportingReading = true;
+                    // Native modal dialogs must open after the WebView2 callback has returned.
+                    object requestId = id;
+                    try { BeginInvoke(new Action(async () => await ExportReading(requestId, body))); }
+                    catch { exportingReading = false; throw; }
+                    return;
+                }
                 if (method == "PUT" && path == "/app/theme")
                 {
                     var settings = body as Dictionary<string, object>;
@@ -303,6 +358,67 @@ namespace StudyReviewDesktop
             public override Color MenuBorder => border;
             public override Color SeparatorDark => border;
             public override Color SeparatorLight => background;
+        }
+
+        private async Task PreviewReadingImport(object id)
+        {
+            try {
+                if (checkingClose || mayClose || IsDisposed) { Reply(id,409,new{message="窗口正在关闭，未打开导入文件。"});return; }
+                pendingReadingImport=null;readingImportToken=null;
+                string path;
+                using(var dialog=new OpenFileDialog {
+                    Title="选择知页导出的知识库 HTML",Filter="知页 HTML 文件 (*.html;*.htm)|*.html;*.htm",
+                    CheckFileExists=true,Multiselect=false,RestoreDirectory=true
+                }) {
+                    if(dialog.ShowDialog(this)!=DialogResult.OK){Reply(id,200,new{cancelled=true});return;}
+                    path=dialog.FileName;
+                }
+                var document=await Task.Run(()=>ReadingImport.ReadFile(path));
+                var valid=await Task.Run(()=>store.ValidateReadingImport(document));
+                if(valid.status!=200){Reply(id,valid.status,valid.body);return;}
+                if(checkingClose||mayClose||IsDisposed){Reply(id,409,new{message="窗口正在关闭，未生成导入预览。"});return;}
+                pendingReadingImport=document;readingImportToken=Guid.NewGuid().ToString("N");
+                Reply(id,200,new{cancelled=false,token=readingImportToken,title=document.title,noteCount=document.notes.Count,
+                    folderCount=document.folders.Count,relationCount=document.relations.Count,coverCount=document.covers.Count,fileName=Path.GetFileName(path)});
+            }
+            catch(InvalidDataException error){Reply(id,400,new{message=error.Message});}
+            catch(DecoderFallbackException){Reply(id,400,new{message="文件文字编码无效，请使用新版知页重新导出。"});}
+            catch(Exception error){Reply(id,500,new{message="无法读取导入文件："+error.Message});}
+            finally{previewingImport=false;}
+        }
+
+        private async Task ExportReading(object id, object body)
+        {
+            try
+            {
+                ApiResponse prepared;
+                await writes.WaitAsync();
+                try { prepared = await Task.Run(() => store.PrepareReadingExport(body)); }
+                finally { writes.Release(); }
+                if (prepared.status != 200) { Reply(id, prepared.status, prepared.body); return; }
+                if (checkingClose || mayClose || IsDisposed) { Reply(id, 409, new { message = "窗口正在关闭，未导出阅读版。" }); return; }
+                var snapshot = (FileStore.ReadingSnapshot)prepared.body;
+                string target;
+                using (var dialog = new SaveFileDialog {
+                    Title = "导出知页阅读版", Filter = "HTML 阅读文件 (*.html)|*.html", DefaultExt = "html",
+                    AddExtension = true, OverwritePrompt = true, CheckPathExists = true,
+                    FileName = "知页阅读版-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".html"
+                }) {
+                    if (dialog.ShowDialog(this) != DialogResult.OK) { Reply(id, 200, new { cancelled = true }); return; }
+                    target = dialog.FileName;
+                }
+                ReadingExport.ValidateTarget(target, directory);
+                // Keep closing/backup behind the output write, but never hold this gate for the dialog.
+                await writes.WaitAsync();
+                try {
+                    if (checkingClose || mayClose || IsDisposed) { Reply(id, 409, new { message = "窗口正在关闭，未导出阅读版。" }); return; }
+                    await Task.Run(() => ReadingExport.WriteFile(ReadingExport.Render(snapshot), target, directory));
+                    Reply(id, 200, new { cancelled = false, noteCount = snapshot.notes.Count, fileName = Path.GetFileName(target) });
+                } finally { writes.Release(); }
+            }
+            catch (ArgumentException error) { Reply(id, 400, new { message = error.Message }); }
+            catch (Exception error) { Reply(id, 500, new { message = "阅读版未导出：" + error.Message }); }
+            finally { exportingReading = false; }
         }
 
         private async Task Backup()

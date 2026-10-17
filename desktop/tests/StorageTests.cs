@@ -160,7 +160,7 @@ class StorageTests
             "null", "[]", "{}", Draft().Replace("\"noteId\":null", "\"noteId\":0"), Draft().Replace("\"noteId\":null", "\"noteId\":1.5"),
             Draft().Replace("\"folderId\":null", "\"folderId\":\"1\""), Draft().Replace("\"folderId\":null", "\"folderId\":-1"),
             Draft().Replace("\"question\":\"\"", "\"question\":null"), Draft().Replace("\"category\":\"\"", "\"category\":true"),
-            Draft().Replace("\"baseline\":null", "\"baseline\":42"), Draft(new string('x', 1000001)), Draft("", null, null, new string('x', 1000001)),
+            Draft().Replace("\"baseline\":null", "\"baseline\":42"), Draft(new string('x', 2097153)), Draft("", null, null, new string('x', 8388609)),
             Json.Serialize(new { noteId = (long?)null, folderId = (long?)null, question = new string('x', 501), answer = "", category = "", baseline = (string)null }),
             Json.Serialize(new { noteId = (long?)null, folderId = (long?)null, question = "", answer = "", category = new string('x', 101), baseline = (string)null })
         }) Send(s, "PUT", "/editor-draft", invalid, 400);
@@ -282,11 +282,38 @@ class StorageTests
         }
         File.WriteAllText(file, clean);
     }
+    static void LongNoteTests(string root)
+    {
+        var s = new FileStore(root);
+        string longText = new string('汉', 22000);
+        long id = Id(Send(s, "POST", "/cards", Json.Serialize(new { question = "Long note", answer = longText, category = "Test" }), 201));
+        var reopened = (Dictionary<string, object>)Body(Send(new FileStore(root), "GET", "/cards/" + id, null, 200));
+        Check((string)reopened["answer"] == longText, "A Chinese note beyond the old database limit survives reopening without truncation");
+
+        // 349525 three-byte characters plus one ASCII byte is exactly 1 MiB.
+        string boundary = new string('汉', 349525) + "a";
+        Send(s, "PUT", "/cards/" + id, Json.Serialize(new { question = "Boundary", answer = boundary, category = "Test" }), 200);
+        reopened = (Dictionary<string, object>)Body(Send(new FileStore(root), "GET", "/cards/" + id, null, 200));
+        Check((string)reopened["answer"] == boundary, "The UTF-8 boundary is accepted on update and reload");
+        string before = File.ReadAllText(Path.Combine(root, "workspace.json"));
+        string error = Send(s, "PUT", "/cards/" + id, Json.Serialize(new { question = "Must not replace", answer = boundary + "b", category = "Test" }), 400);
+        Check(error.Contains("正文") && error.Contains("1 MiB") && error.Contains("1 字节"), "Oversize feedback identifies the field, limit and excess");
+        Send(s, "POST", "/cards", Json.Serialize(new { question = "Too large", answer = boundary + "😀", category = "Test" }), 400);
+        Check(before == File.ReadAllText(Path.Combine(root, "workspace.json")), "Rejected long bodies neither replace a note nor allocate another note");
+
+        string ascii = new string('x', 1048576);
+        string baseline = Json.Serialize(new { question = "ASCII boundary", answer = ascii, category = "Test" });
+        Send(s, "PUT", "/cards/" + id, baseline, 200);
+        Send(s, "PUT", "/editor-draft", Draft(ascii + " draft", id, null, baseline), 200);
+        var draft = (Dictionary<string, object>)Body(Send(new FileStore(root), "GET", "/editor-draft", null, 200));
+        Check((string)draft["answer"] == ascii + " draft" && (string)draft["baseline"] == baseline, "Editing a maximum-size note keeps a recoverable draft including its baseline");
+    }
     static void Main()
     {
         string root = Path.Combine(Path.GetTempPath(), "study-review-storage-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try {
+            LongNoteTests(Path.Combine(root, "long-notes"));
             DirectionalLayoutTests(Path.Combine(root, "directional-layouts"));
             EditorDraftTests(Path.Combine(root, "editor-draft"));
             FolderManagementTests(Path.Combine(root, "folder-management"));

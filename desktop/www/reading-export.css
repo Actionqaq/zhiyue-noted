@@ -1,0 +1,20 @@
+.reading-export-trigger { flex: none; padding: 9px 10px; font-size: 11px; }
+.reading-export-dialog { width: min(480px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); padding: 0; overflow: hidden; }
+.reading-export-dialog[open], .reading-export-layout { display: flex; flex-direction: column; min-height: 0; }
+.reading-export-dialog .dialog-heading { flex: none; margin: 0; padding: 20px 24px 16px; border-bottom: 1px solid var(--line); }
+.reading-export-content { min-height: 0; overflow-y: auto; padding: 18px 24px; }
+.reading-export-description { margin: 0 0 20px; color: var(--muted); font-size: 12px; line-height: 1.8; }
+.reading-export-dialog .setting-field { gap: 8px; }
+#reading-export-scope { width: 100%; padding: 10px 12px; border: 1px solid var(--strong-line); border-radius: 5px; background: var(--field-bg); color: var(--ink); font-size: 13px; }
+.reading-export-count { margin: 14px 0 8px; font-size: 12px; line-height: 1.8; overflow-wrap: anywhere; }
+.reading-export-scope-name { display: block; margin-top: 3px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); font-size: 11px; }
+.reading-export-hint { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.8; }
+.reading-export-message { margin: 14px 0 0; color: var(--muted); font-size: 12px; line-height: 1.8; overflow-wrap: anywhere; }
+.reading-export-message.error { color: var(--error-ink); }
+.reading-export-dialog .dialog-actions { flex: none; flex-wrap: wrap; margin: 0; padding: 14px 24px; border-top: 1px solid var(--line); }
+@media (max-width: 780px) {
+  .reading-export-trigger { padding: 8px 9px; }
+  .reading-export-dialog .dialog-heading { padding: 16px 20px 12px; }
+  .reading-export-content { padding: 14px 20px; }
+  .reading-export-dialog .dialog-actions { padding: 12px 20px; }
+}

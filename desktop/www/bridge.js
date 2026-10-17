@@ -30,10 +30,10 @@ export async function request(path, options = {}) {
   } else if (typeof body === 'string') body = JSON.parse(body);
   const id = ++sequence;
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
+    const timer = options.timeoutMs === null ? null : setTimeout(() => {
       pending.delete(id);
       reject(new Error('暂时未收到保存结果，请重新读取确认后再操作。'));
-    }, 30000);
+    }, options.timeoutMs ?? 30000);
     pending.set(id, { resolve, reject, timer });
     try { window.chrome.webview.postMessage({ id, method: options.method || 'GET', path, body }); }
     catch (error) { clearTimeout(timer); pending.delete(id); reject(error); }

@@ -16,6 +16,10 @@ namespace StudyReviewDesktop
     public class FileStore
     {
         const int CoverLimit = 5 * 1024 * 1024;
+        const int NoteBodyLimit = 1024 * 1024;
+        const int DraftBodyLimit = 2 * 1024 * 1024;
+        // A baseline contains JSON-escaped text; leave room for editing an oversized draft.
+        const int DraftBaselineLimit = 8 * 1024 * 1024;
         readonly object gate = new object();
         readonly string directory;
         readonly string dataFile;
@@ -71,6 +75,151 @@ namespace StudyReviewDesktop
                 } catch (Exception error) when (error is IOException || error is UnauthorizedAccessException || error is System.Security.SecurityException) {
                     foreach (string file in createdAssets) TryDelete(file);
                     return Reply(500, new { message = "本地文件读写失败，未确认保存。" + error.Message });
+                }
+            }
+        }
+
+        public ApiResponse PrepareReadingExport(object body)
+        {
+            lock (gate) {
+                try {
+                    var input = Fields(body);
+                    string scope = Text(input, "scope", 10);
+                    IEnumerable<Note> selected;
+                    var selectedFolders = new HashSet<long>();
+                    string title;
+                    if (scope == "note") {
+                        Note note = FindNote(state, RequiredId(input, "noteId"));
+                        selected = new[] { note }; title = note.question;
+                    } else if (scope == "folder") {
+                        long? id = OptionalId(input, "folderId", true);
+                        title = id.HasValue ? FindFolder(state, id.Value).name : "未归类笔记";
+                        var included = new HashSet<long>();
+                        if (id.HasValue) {
+                            var children = state.folders.Where(f => f.parentId.HasValue).ToLookup(f => f.parentId.Value);
+                            var pending = new Queue<long>(); pending.Enqueue(id.Value);
+                            while (pending.Count > 0) {
+                                long current = pending.Dequeue(); included.Add(current);
+                                foreach (var child in children[current]) pending.Enqueue(child.id);
+                            }
+                            selectedFolders.UnionWith(included);
+                        }
+                        selected = state.notes.Where(n => id.HasValue ? n.chapterId.HasValue && included.Contains(n.chapterId.Value) : !n.chapterId.HasValue);
+                    } else if (scope == "all") { selected = state.notes; title = "我的知识库"; selectedFolders.UnionWith(state.folders.Select(f => f.id)); }
+                    else { Fail(400, "导出范围应为 note、folder 或 all"); return null; }
+
+                    var snapshot = new ReadingSnapshot { title = title };
+                    var contentFolders = new HashSet<long>(selectedFolders);
+                    var folders = state.folders.ToDictionary(f => f.id);
+                    foreach (var note in selected.OrderBy(n => n.id)) {
+                        snapshot.notes.Add(new Note { id = note.id, question = note.question, answer = note.answer, category = note.category, chapterId = note.chapterId });
+                        var path = new List<string>();
+                        for (long? cursor = note.chapterId; cursor.HasValue; cursor = folders[cursor.Value].parentId) { path.Add(folders[cursor.Value].name); selectedFolders.Add(cursor.Value); }
+                        path.Reverse(); snapshot.folderPaths[note.id] = path.Count == 0 ? "未归类" : string.Join(" / ", path);
+                    }
+                    foreach (long id in selectedFolders.ToList())
+                        for (long? parent = folders[id].parentId; parent.HasValue; parent = folders[parent.Value].parentId) selectedFolders.Add(parent.Value);
+                    snapshot.folders = state.folders.Where(f => selectedFolders.Contains(f.id)).Select(f => new Folder { id=f.id,parentId=f.parentId,name=f.name,description=contentFolders.Contains(f.id)?f.description:null,position=f.position }).ToList();
+                    var ids = new HashSet<long>(snapshot.notes.Select(n => n.id));
+                    foreach (var relation in state.relations.Where(r => ids.Contains(r.sourceId) || ids.Contains(r.targetId)))
+                        snapshot.relations.Add(new Relation { sourceId = relation.sourceId, targetId = relation.targetId });
+                    foreach (var cover in state.covers.Where(c => ids.Contains(c.cardId))) {
+                        string file = Path.Combine(assets, cover.file);
+                        if (!File.Exists(file)) { snapshot.missingCovers.Add(cover.cardId); continue; }
+                        byte[] bytes = File.ReadAllBytes(file);
+                        if (bytes.Length > CoverLimit) { snapshot.missingCovers.Add(cover.cardId); continue; }
+                        snapshot.coverDataUrls[cover.cardId] = "data:" + cover.contentType + ";base64," + Convert.ToBase64String(bytes);
+                    }
+                    return Reply(200, snapshot);
+                } catch (CommandError error) { return Reply(error.Status, new { message = error.Message }); }
+                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException || error is System.Security.SecurityException) {
+                    return Reply(500, new { message = "无法读取导出内容：" + error.Message });
+                }
+            }
+        }
+
+        public sealed class ReadingSnapshot
+        {
+            public string title;
+            public List<Note> notes = new List<Note>();
+            public List<Folder> folders = new List<Folder>();
+            public List<Relation> relations = new List<Relation>();
+            public Dictionary<long, string> folderPaths = new Dictionary<long, string>();
+            public Dictionary<long, string> coverDataUrls = new Dictionary<long, string>();
+            public HashSet<long> missingCovers = new HashSet<long>();
+        }
+
+        sealed class ImportImage { public byte[] bytes; public string contentType; }
+        static Dictionary<long,ImportImage> ValidateImport(ReadingImport.Document document)
+        {
+            if (document == null || document.format != "zhiyue-html" || document.version != 1) Fail(400,"不支持此知页数据版本。");
+            if (string.IsNullOrWhiteSpace(document.title) || document.title.Length > 500) Fail(400,"知识库标题不能为空或超过 500 字符。");
+            if (document.notes == null || document.folders == null || document.relations == null || document.covers == null || document.notes.Count > 10000 || document.folders.Count > 10000 || document.relations.Count > 10000 || document.covers.Count > 10000) Fail(400,"导入列表无效或超过 10000 项。");
+            if (document.notes.Any(n=>n==null||n.id<=0||n.id>9007199254740991L) || document.folders.Any(f=>f==null||f.id<=0||f.id>9007199254740991L)) Fail(400,"导入编号无效。");
+            if (document.folders.Select(f=>f.id).Distinct().Count()!=document.folders.Count) Fail(400,"文件夹编号重复。");
+            var folders=document.folders.ToDictionary(f=>f.id);
+            foreach(var folder in document.folders) {
+                var visited=new HashSet<long>();long? parent=folder.id;
+                while(parent.HasValue) {
+                    if(!folders.ContainsKey(parent.Value)||!visited.Add(parent.Value)||visited.Count>128) Fail(400,"文件夹父级不存在、形成循环或超过 128 层。");
+                    parent=folders[parent.Value].parentId;
+                }
+            }
+            var imported=NewWorkspace();imported.notes=document.notes;imported.folders=document.folders;imported.relations=document.relations;
+            imported.nextIds.note=document.notes.Select(n=>n.id).DefaultIfEmpty(0).Max()+1;
+            imported.nextIds.folder=document.folders.Select(f=>f.id).DefaultIfEmpty(0).Max()+1;
+            try { ValidateLoaded(imported); } catch(InvalidDataException error) { Fail(400,error.Message); }
+            var ids=new HashSet<long>(document.notes.Select(n=>n.id));
+            var images=new Dictionary<long,ImportImage>();
+            foreach(var cover in document.covers) {
+                if(cover==null||!ids.Contains(cover.noteId)||images.ContainsKey(cover.noteId)||cover.dataUrl==null) Fail(400,"封面引用缺失、重复或无效。");
+                byte[] bytes=DecodeCover(cover.dataUrl,out string type);images.Add(cover.noteId,new ImportImage{bytes=bytes,contentType=type});
+            }
+            return images;
+        }
+
+        public ApiResponse ValidateReadingImport(ReadingImport.Document document)
+        {
+            try { ValidateImport(document); return Reply(200); }
+            catch(CommandError error) { return Reply(error.Status,new{message=error.Message}); }
+        }
+
+        public ApiResponse ImportReading(ReadingImport.Document document)
+        {
+            lock(gate) {
+                var createdAssets=new List<string>();
+                try {
+                    var images=ValidateImport(document);
+                    var next=json.Deserialize<Workspace>(json.Serialize(state));
+                    string title=document.title.Trim();if(title.Length>100)title=title.Substring(0,char.IsHighSurrogate(title[99])?99:100);
+                    long rootId=Allocate(ref next.nextIds.folder);
+                    int position=next.folders.Where(f=>!f.parentId.HasValue).Select(f=>f.position).DefaultIfEmpty(0).Max();
+                    if(position==int.MaxValue)Fail(409,"顶层文件夹顺序已超出范围。");
+                    next.folders.Add(new Folder{id=rootId,name=title,position=position+1});
+                    var folderIds=new Dictionary<long,long>();var noteIds=new Dictionary<long,long>();
+                    foreach(var folder in document.folders)folderIds.Add(folder.id,Allocate(ref next.nextIds.folder));
+                    foreach(var note in document.notes)noteIds.Add(note.id,Allocate(ref next.nextIds.note));
+                    if(rootId>9007199254740991L||folderIds.Values.Any(id=>id>9007199254740991L)||noteIds.Values.Any(id=>id>9007199254740991L))Fail(409,"知识库编号已超出界面支持范围，无法安全导入。");
+                    foreach(var folder in document.folders)next.folders.Add(new Folder{id=folderIds[folder.id],parentId=folder.parentId.HasValue?folderIds[folder.parentId.Value]:rootId,name=folder.name,description=folder.description,position=folder.position});
+                    foreach(var note in document.notes) {
+                        string answer=ReadingImport.MapLinks(note.answer,noteIds);
+                        if(Encoding.UTF8.GetByteCount(answer)>NoteBodyLimit)Fail(400,"重映射链接后正文超过 1 MiB，请先拆分该笔记。");
+                        next.notes.Add(new Note{id=noteIds[note.id],chapterId=note.chapterId.HasValue?folderIds[note.chapterId.Value]:rootId,question=note.question,answer=answer,category=note.category});
+                    }
+                    foreach(var relation in document.relations) {
+                        long a=noteIds[relation.sourceId],b=noteIds[relation.targetId];
+                        next.relations.Add(new Relation{sourceId=Math.Min(a,b),targetId=Math.Max(a,b)});
+                    }
+                    foreach(var image in images) {
+                        string name=Guid.NewGuid().ToString("N")+(image.Value.contentType=="image/png"?".png":".jpg"),path=Path.Combine(assets,name);
+                        createdAssets.Add(path);WriteFile(path,image.Value.bytes);
+                        next.covers.Add(new Cover{cardId=noteIds[image.Key],file=name,contentType=image.Value.contentType});
+                    }
+                    ValidateLoaded(next);Persist(next);state=next;
+                    return Reply(201,new{folderId=rootId,noteCount=document.notes.Count,folderCount=document.folders.Count+1,relationCount=document.relations.Count});
+                } catch(CommandError error) { foreach(string file in createdAssets)TryDelete(file);return Reply(error.Status,new{message=error.Message}); }
+                catch(Exception error) when(error is IOException||error is UnauthorizedAccessException||error is System.Security.SecurityException||error is ArgumentException||error is InvalidOperationException) {
+                    foreach(string file in createdAssets)TryDelete(file);return Reply(500,new{message="导入未保存，原知识库保持不变："+error.Message});
                 }
             }
         }
@@ -291,11 +440,11 @@ namespace StudyReviewDesktop
 
         static EditorDraft DraftFields(Dictionary<string, object> fields)
         {
-            if (!fields.TryGetValue("baseline", out object baseline) || (baseline != null && (!(baseline is string) || ((string)baseline).Length > 1000000)))
+            if (!fields.TryGetValue("baseline", out object baseline) || (baseline != null && (!(baseline is string) || ((string)baseline).Length > DraftBaselineLimit)))
                 Fail(400, "baseline 必须是字符串或 null，且不能超出长度限制");
             return new EditorDraft {
                 noteId = OptionalId(fields, "noteId", true), folderId = OptionalId(fields, "folderId", true),
-                question = DraftText(fields, "question", 500), answer = DraftText(fields, "answer", 1000000),
+                question = DraftText(fields, "question", 500), answer = DraftText(fields, "answer", DraftBodyLimit),
                 category = DraftText(fields, "category", 100), baseline = (string)baseline
             };
         }
@@ -342,8 +491,9 @@ namespace StudyReviewDesktop
         static void ValidateNote(Dictionary<string, object> input)
         {
             Text(input, "question", 500); Text(input, "category", 100);
-            string answer = Text(input, "answer", 65535);
-            if (Encoding.UTF8.GetByteCount(answer) > 65535) Fail(400, "正文最多支持 65535 字节");
+            string answer = Text(input, "answer", int.MaxValue);
+            int bytes = Encoding.UTF8.GetByteCount(answer);
+            if (bytes > NoteBodyLimit) Fail(400, "正文超过 1 MiB 上限，多出 " + (bytes - NoteBodyLimit).ToString("N0", CultureInfo.InvariantCulture) + " 字节，请拆分为多篇笔记后保存。");
         }
         static long RouteId(string value) { if (!long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out long id) || id <= 0) Fail(400, "编号必须是正整数"); return id; }
         static long? OptionalId(Dictionary<string, object> fields, string key, bool required)
@@ -410,7 +560,7 @@ namespace StudyReviewDesktop
         {
             Action<bool> need = condition => { if (!condition) throw new InvalidDataException("知识库结构或引用无效"); };
             need(data != null && data.version == 1 && data.notes != null && data.folders != null && data.reviews != null && data.relations != null && data.layout != null && data.covers != null && data.nextIds != null);
-            need(data.notes.All(n => n != null && n.id > 0 && !string.IsNullOrWhiteSpace(n.question) && n.question.Length <= 500 && !string.IsNullOrWhiteSpace(n.answer) && Encoding.UTF8.GetByteCount(n.answer) <= 65535 && !string.IsNullOrWhiteSpace(n.category) && n.category.Length <= 100));
+            need(data.notes.All(n => n != null && n.id > 0 && !string.IsNullOrWhiteSpace(n.question) && n.question.Length <= 500 && !string.IsNullOrWhiteSpace(n.answer) && Encoding.UTF8.GetByteCount(n.answer) <= NoteBodyLimit && !string.IsNullOrWhiteSpace(n.category) && n.category.Length <= 100));
             need(data.folders.All(f => f != null && f.id > 0 && !string.IsNullOrWhiteSpace(f.name) && f.name.Length <= 100 && (f.description == null || f.description.Length <= 1000) && f.position > 0));
             need(data.reviews.All(r => r != null && r.id > 0 && DateTime.TryParseExact(r.reviewedAt, "yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out _)));
             var notes = new HashSet<long>(data.notes.Select(n => n.id)); var folders = new HashSet<long>(data.folders.Select(f => f.id));

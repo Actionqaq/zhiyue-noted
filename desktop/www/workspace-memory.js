@@ -10,6 +10,8 @@ export function createWorkspaceMemory(state, actions) {
   let listHidden = false;
   let sidebarHidden = false;
   const shell = document.querySelector('.app-shell');
+  const wideLayout = window.matchMedia('(min-width: 981px)');
+  const listButtons = ['toggle-note-list', 'hide-note-list', 'show-note-list'].map($);
   shell.classList.add('sidebar-restoring');
   let scrollTimer = null;
   let scroll = { sidebar: 0, list: 0, reading: 0 };
@@ -17,7 +19,7 @@ export function createWorkspaceMemory(state, actions) {
   function remember() {
     if (!ready || restoring || !key) return;
     for (const [name, pane] of Object.entries(panes)) {
-      if (pane.getClientRects().length && !(name === 'sidebar' && sidebarHidden)) scroll[name] = pane.scrollTop;
+      if (pane.getClientRects().length && !(name === 'sidebar' && sidebarHidden) && !(name === 'list' && listHidden && wideLayout.matches)) scroll[name] = pane.scrollTop;
     }
     try {
       localStorage.setItem(key, JSON.stringify({
@@ -29,15 +31,25 @@ export function createWorkspaceMemory(state, actions) {
     } catch { /* Viewing and saving notes must work even when preferences cannot be saved. */ }
   }
 
+  function applyListVisibility() {
+    const hidden = listHidden && wideLayout.matches;
+    $('files-view').classList.toggle('list-hidden', listHidden);
+    if (hidden && panes.list.contains(document.activeElement)) $('show-note-list').focus({ preventScroll: true });
+    panes.list.inert = hidden;
+    panes.list.setAttribute('aria-hidden', String(hidden));
+    const label = listHidden ? '显示笔记列表' : '收起笔记列表';
+    for (const button of listButtons) {
+      button.title = label;
+      button.setAttribute('aria-label', label);
+      button.setAttribute('aria-expanded', String(!listHidden));
+    }
+    if (!hidden && document.activeElement === $('show-note-list')) panes.list.focus({ preventScroll: true });
+  }
+
   function setListHidden(hidden) {
     if (ready && !restoring) remember();
     listHidden = Boolean(hidden);
-    $('files-view').classList.toggle('list-hidden', listHidden);
-    const button = $('toggle-note-list');
-    const label = listHidden ? '显示笔记列表' : '收起笔记列表';
-    button.title = label;
-    button.setAttribute('aria-label', label);
-    button.setAttribute('aria-expanded', String(!listHidden));
+    applyListVisibility();
     if (!listHidden && ready && !restoring) panes.list.scrollTop = scroll.list;
     remember();
   }
@@ -104,10 +116,11 @@ export function createWorkspaceMemory(state, actions) {
     }
   }
 
-  $('toggle-note-list').addEventListener('click', () => {
+  for (const button of listButtons) button.addEventListener('click', () => {
     actions.setView('files');
     setListHidden(!listHidden);
   });
+  wideLayout.addEventListener('change', applyListVisibility);
   $('toggle-sidebar').addEventListener('click', () => setSidebarHidden(!sidebarHidden));
   for (const pane of Object.values(panes)) {
     pane.addEventListener('scroll', () => {

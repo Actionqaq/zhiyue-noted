@@ -1,6 +1,8 @@
 import { request } from './bridge.js';
 import { createGraphExplorer } from './graph-explorer.js';
 import { searchRank } from './search-utils.js';
+import { parseNoteLinks } from './note-links.js';
+import { arrangeRelatedNodes } from './graph-related-layout.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const NODE_WIDTH = 212;
@@ -76,6 +78,9 @@ export function createGraphView(container, options = {}) {
   }
   tools.append(directionSwitch);
   const arrangeButton = tool('按层级整理', '仅重新排列当前方向的全部节点，并保存新的位置', () => arrangeAndSave());
+  const relatedArrangeButton = tool('按关联整理', '按手工关联和文件夹归属让相连节点靠近，保留内容与关系，并保存当前方向的位置', () => arrangeAndSave('related'));
+  const restoreArrangeButton = tool('恢复整理前', '恢复本方向上一次整理前的位置；拖动、切换方向、重新读取或离开关系视图后失效', restoreArrangement);
+  restoreArrangeButton.hidden = true;
   const expandButton = tool('全部展开', '展开关系视图中所有收起的文件夹，保留节点位置', expandAllFolders);
   const fitButton = tool('居中全部', '自动缩放并居中当前展开的节点，保留位置和收起状态', () => {
     onPointerCancel(); closeContextMenu(); explorer.closeResults(); fitToView(true);
@@ -191,6 +196,7 @@ export function createGraphView(container, options = {}) {
   let saving = false;
   let readSequence = 0;
   let positionRevision = 0;
+  let arrangementSnapshot = null;
   let view = { x: 50, y: 55, scale: 1 };
   let fitted = false;
   let viewportTimer = 0;
@@ -704,6 +710,9 @@ export function createGraphView(container, options = {}) {
 
   function controls() {
     arrangeButton.disabled = !layoutReady || loading || saving || mutating || !nodes.size;
+    relatedArrangeButton.disabled = !relationsReady || arrangeButton.disabled;
+    restoreArrangeButton.hidden = !arrangementSnapshot || arrangementSnapshot.direction !== layoutDirection;
+    restoreArrangeButton.disabled = !layoutReady || loading || saving || mutating;
     fitButton.disabled = loading || saving || mutating || !nodes.size;
     findButton.disabled = loading || !nodes.size;
     reloadButton.disabled = loading || mutating || saving;
@@ -1207,6 +1216,7 @@ export function createGraphView(container, options = {}) {
         return;
       }
       apply();
+      clearArrangementSnapshot();
       selectedEdge = null;
       selectedText.textContent = '';
       removeButton.hidden = true;
@@ -1257,6 +1267,7 @@ export function createGraphView(container, options = {}) {
 
   async function loadRemote() {
     if (!visible || disposed) return;
+    clearArrangementSnapshot();
     stopLayoutAnimation();
     const sequence = ++readSequence;
     loading = true;
@@ -1356,6 +1367,7 @@ export function createGraphView(container, options = {}) {
     if (dirtyPositions.size || disposed || !visible) return;
     const before = captureLayoutScene();
     directionViews.set(layoutDirection, { ...view });
+    clearArrangementSnapshot();
     layoutDirection = direction;
     positions = arrangePositions();
     for (const item of savedLayouts[direction] ?? []) if (nodes.has(key(item.kind, item.itemId))) positions.set(key(item.kind, item.itemId), { x: item.x, y: item.y });
@@ -1369,13 +1381,46 @@ export function createGraphView(container, options = {}) {
     } else { savedLayoutDirection = direction; rememberGraphPreferences(); }
   }
 
-  async function arrangeAndSave() {
-    if (!layoutReady || loading || saving || mutating) return;
+  function clearArrangementSnapshot() {
+    arrangementSnapshot = null;
+    restoreArrangeButton.hidden = true;
+  }
+
+  async function arrangeAndSave(mode = 'hierarchy') {
+    if (!layoutReady || loading || saving || mutating || !nodes.size || mode === 'related' && !relationsReady) return;
     onPointerCancel(); clearFeedback();
+    const next = mode === 'related'
+      ? arrangeRelatedNodes([...nodes.values()], relations, { direction: layoutDirection, nodeWidth: NODE_WIDTH, nodeHeight: NODE_HEIGHT })
+      : arrangePositions();
+    if ([...next.values()].some(point => !Number.isFinite(point.x) || !Number.isFinite(point.y) || Math.abs(point.x) > 100000 || Math.abs(point.y) > 100000)) {
+      message('当前节点数量超出可保存的整理范围，原位置已保留。', true); return;
+    }
+    if ([...next].every(([nodeKey, point]) => samePoint(point, positions.get(nodeKey)))) {
+      const before = captureLayoutScene();
+      fitToView(); animateLayout(before);
+      await savePositions();
+      return;
+    }
     const before = captureLayoutScene();
-    for (const [nodeKey, point] of arrangePositions()) markPosition(nodeKey, point);
+    arrangementSnapshot = { direction: layoutDirection, positions: new Map([...positions].map(([id, point]) => [id, { ...point }])), view: { ...view } };
+    for (const [nodeKey, point] of next) markPosition(nodeKey, point);
     render();
     fitToView();
+    animateLayout(before);
+    await savePositions();
+  }
+
+  async function restoreArrangement() {
+    if (!arrangementSnapshot || arrangementSnapshot.direction !== layoutDirection || !layoutReady || loading || saving || mutating) return;
+    onPointerCancel(); clearFeedback();
+    const snapshot = arrangementSnapshot;
+    if (snapshot.positions.size !== nodes.size || [...nodes.keys()].some(id => !snapshot.positions.has(id))) { clearArrangementSnapshot(); return; }
+    const before = captureLayoutScene();
+    clearArrangementSnapshot();
+    for (const [id, point] of snapshot.positions) markPosition(id, { ...point });
+    render();
+    view = { ...snapshot.view }; applyView();
+    if (!hasVisibleNodes()) fitToView();
     animateLayout(before);
     await savePositions();
   }
@@ -1480,6 +1525,7 @@ export function createGraphView(container, options = {}) {
     const dy = event.clientY - gesture.startY;
     if (Math.hypot(dx, dy) > 4) gesture.moved = true;
     if (gesture.type === 'node' && gesture.moved) {
+      clearArrangementSnapshot();
       ensureDragMotion();
       const moveX = Math.max(gesture.minX, Math.min(gesture.maxX, Math.round(dx / view.scale)));
       const moveY = Math.max(gesture.minY, Math.min(gesture.maxY, Math.round(dy / view.scale)));
@@ -1597,6 +1643,7 @@ export function createGraphView(container, options = {}) {
 
   function update(data) {
     if (disposed) return;
+    clearArrangementSnapshot();
     if (gesture) onPointerCancel();
     stopDragMotion();
     dataReady = true;
@@ -1609,7 +1656,7 @@ export function createGraphView(container, options = {}) {
     }
     for (const card of cards) if (validId(card.id)) {
       const nodeKey = key('note', card.id);
-      nodes.set(nodeKey, { key: nodeKey, kind: 'note', itemId: card.id, parentId: card.chapterId, position: card.id, label: card.question || '未命名笔记', category: card.category, body: card.answer ?? '' });
+      nodes.set(nodeKey, { key: nodeKey, kind: 'note', itemId: card.id, parentId: card.chapterId, position: card.id, label: card.question || '未命名笔记', category: card.category, body: parseNoteLinks(card.answer).text });
     }
     if (!nodes.size) fitted = false;
     for (const nodeKey of positions.keys()) if (!nodes.has(nodeKey)) positions.delete(nodeKey);
@@ -1631,8 +1678,10 @@ export function createGraphView(container, options = {}) {
     },
     setVisible(next) {
       if (disposed) return;
+      const nextVisible = Boolean(next);
+      if (visible === nextVisible) return;
       closeContextMenu();
-      visible = Boolean(next);
+      visible = nextVisible;
       root.hidden = !visible;
       if (visible) return loadRemote();
       clearTimeout(viewportTimer);

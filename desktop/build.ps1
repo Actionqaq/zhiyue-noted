@@ -9,6 +9,14 @@ if (-not $SkipTests) {
     if ($LASTEXITCODE -ne 0) { throw '本地存储检查构建失败。' }
     & (Join-Path $desktopRoot 'tests\bin\Release\net48\StorageTests.exe')
     if ($LASTEXITCODE -ne 0) { throw '本地存储检查未通过。' }
+    dotnet build (Join-Path $desktopRoot 'tests\ReadingExportTests.csproj') -c Release --nologo
+    if ($LASTEXITCODE -ne 0) { throw '阅读版导出检查构建失败。' }
+    & (Join-Path $desktopRoot 'tests\bin\Release\net48\ReadingExportTests.exe')
+    if ($LASTEXITCODE -ne 0) { throw '阅读版导出检查未通过。' }
+    dotnet build (Join-Path $desktopRoot 'tests\ReadingImportTests.csproj') -c Release --nologo
+    if ($LASTEXITCODE -ne 0) { throw '阅读版导入检查构建失败。' }
+    & (Join-Path $desktopRoot 'tests\bin\Release\net48\ReadingImportTests.exe')
+    if ($LASTEXITCODE -ne 0) { throw '阅读版导入检查未通过。' }
 }
 dotnet build (Join-Path $desktopRoot 'StudyReview.Desktop.csproj') -c Release --nologo
 if ($LASTEXITCODE -ne 0) { throw '桌面应用构建失败。' }
@@ -25,22 +33,22 @@ if (-not (Test-Path -LiteralPath $loader)) { throw '缺少WebView2Loader.dll。'
 Copy-Item -LiteralPath $loader -Destination $releaseRoot
 Copy-Item -LiteralPath (Join-Path $compiled 'www') -Destination $releaseRoot -Recurse
 $notice = @'
-学习复习助手 · Windows桌面版
+知页 · Windows x64
 
-解压完整目录，双击 StudyReview.exe。
-需要 Windows x64、.NET Framework 4.8 和 Microsoft Edge WebView2 运行时。
-不需要 Java、MySQL、Node.js 或启动网页服务。
+完整解压 ZIP，双击 StudyReview.exe，保留同目录文件及 www 文件夹。
+需预装 .NET Framework 4.8 和 WebView2 Runtime；本包不内置，也不会自动安装。
+运行环境就绪后可离线使用，无须 Java、MySQL 或另行启动服务。
 
-笔记保存在：%LOCALAPPDATA%\StudyReviewAssistant\workspace
-可以通过“文件 → 打开数据文件夹 / 备份知识库”查看或备份。
-复制软件目录不会自动包含个人笔记；迁移数据时请关闭软件，再复制完整workspace目录。
+数据：%LOCALAPPDATA%\StudyReviewAssistant\workspace
+查看或备份：文件 → 打开数据文件夹 / 备份知识库。
+分享：顶部“导出”或 文件 → 导出阅读版，保存 HTML 后可用浏览器离线阅读。
+导入：顶部“导入”选择新版知页 HTML，预览后确认；内容放进新文件夹，保留原有笔记。
+导入文件最多 32 MiB；普通网页或旧版知页 HTML 不支持。HTML 不包含复习记录、画布位置和草稿，不能替代备份。
+迁移时先退出软件，再复制完整数据目录；只复制软件不会带走笔记。
 
-本版使用本地JSON和图片附件保存，不自动读取旧Java版H2数据。
-正文当前为纯文本，封面支持PNG/JPEG（最多5MB）。
-
-WebView2 SDK由Microsoft提供，运行时由系统安装管理。
-https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.4258.31
-https://learn.microsoft.com/microsoft-edge/webview2/concepts/distribution
+运行环境下载：
+.NET：https://dotnet.microsoft.com/en-us/download/dotnet-framework/net48
+WebView2：https://developer.microsoft.com/microsoft-edge/webview2/consumer/
 '@
 Set-Content -LiteralPath (Join-Path $releaseRoot '使用说明.txt') -Value $notice -Encoding UTF8
 $zip = $releaseRoot + '.zip'
