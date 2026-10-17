@@ -1,0 +1,22 @@
+.dialog-custom-size { width: var(--dialog-width); height: var(--dialog-height); max-width: none; max-height: none; overflow: hidden; }
+.dialog-size-anchored { position: fixed; inset: var(--dialog-top) auto auto var(--dialog-left); margin: 0; }
+.dialog-resize-handle { position: absolute; right: 1px; bottom: 1px; z-index: 6; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 5px 0 5px 0; color: var(--muted); background: var(--surface); cursor: nwse-resize; touch-action: none; user-select: none; }
+.dialog-resize-handle::after { content: ''; position: absolute; right: 5px; bottom: 5px; width: 12px; height: 12px; background: repeating-linear-gradient(135deg, transparent 0 3px, currentColor 3px 4.5px); clip-path: polygon(100% 0, 100% 100%, 0 100%); }
+.dialog-resize-handle:hover, .dialog-resize-handle:focus-visible { color: var(--accent); background: var(--hover); }
+.dialog-resize-handle:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.is-dialog-resizing, .is-dialog-resizing * { cursor: nwse-resize !important; user-select: none !important; }
+.dialog-custom-size.dialog-size-compact .editor-toolbar { padding: 14px 24px; }
+.dialog-custom-size.dialog-size-compact .editor-fields { padding: 24px; min-width: 0; }
+.dialog-custom-size.dialog-size-compact .editor-footer { padding: 14px 28px 14px 24px; gap: 12px; }
+.dialog-custom-size.dialog-size-compact .title-input { font-size: 26px; }
+.dialog-custom-size.dialog-size-compact .more-grid { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+.dialog-custom-size.dialog-size-compact .rich-toolbar { margin-inline: 0; padding: 6px; }
+.dialog-custom-size.dialog-size-compact .rich-tool { padding: 5px; }
+.dialog-custom-size.dialog-size-compact .rich-select { max-width: 100px; }
+#editor-dialog.dialog-size-short .rich-toolbar { position: static; }
+#folder-dialog.dialog-custom-size > form { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: auto; }
+#folder-dialog.dialog-custom-size > form > * { flex-shrink: 0; }
+#folder-dialog.dialog-custom-size .folder-description-field { flex: 1 0 84px; min-height: 84px; }
+#folder-dialog.dialog-custom-size .folder-description-field textarea { flex: 1; min-height: 54px; max-height: none; height: 100%; resize: none; }
+#folder-dialog.dialog-custom-size .dialog-actions { position: sticky; bottom: 0; background: var(--surface); padding-top: 4px; }
+@media (max-width: 500px) { .dialog-resize-handle { display: none; } }

@@ -37,11 +37,13 @@ export function createWorkspaceMemory(state, actions) {
     if (hidden && panes.list.contains(document.activeElement)) $('show-note-list').focus({ preventScroll: true });
     panes.list.inert = hidden;
     panes.list.setAttribute('aria-hidden', String(hidden));
-    const label = listHidden ? '显示笔记列表' : '收起笔记列表';
+    const label = listHidden ? '展开笔记列表' : '收起笔记列表';
     for (const button of listButtons) {
       button.title = label;
       button.setAttribute('aria-label', label);
       button.setAttribute('aria-expanded', String(!listHidden));
+      const text = button.querySelector('.pane-toggle-label');
+      if (text) text.textContent = listHidden ? '展开列表' : '收起列表';
     }
     if (!hidden && document.activeElement === $('show-note-list')) panes.list.focus({ preventScroll: true });
   }
@@ -62,10 +64,11 @@ export function createWorkspaceMemory(state, actions) {
     panes.sidebar.inert = sidebarHidden;
     panes.sidebar.setAttribute('aria-hidden', String(sidebarHidden));
     shell.classList.toggle('sidebar-hidden', sidebarHidden);
-    const label = sidebarHidden ? '显示目录' : '收起目录';
+    const label = sidebarHidden ? '展开目录' : '收起目录';
     button.title = label;
     button.setAttribute('aria-label', label);
     button.setAttribute('aria-expanded', String(!sidebarHidden));
+    button.querySelector('.pane-toggle-label').textContent = label;
     if (!sidebarHidden && ready && !restoring) panes.sidebar.scrollTop = scroll.sidebar;
     remember();
   }
@@ -80,6 +83,7 @@ export function createWorkspaceMemory(state, actions) {
       if (typeof info?.dataDirectory !== 'string' || !info.dataDirectory.trim()) return;
       const directory = info.dataDirectory.trim().replaceAll('/', '\\').replace(/\\+$/, '').toLowerCase();
       key = `zhiyue.workspace-ui.v1:${directory}`;
+      actions.restoreSizes?.(directory);
       const saved = JSON.parse(localStorage.getItem(key));
       if (!saved || typeof saved !== 'object' || Array.isArray(saved) || saved.version !== 1) return;
 

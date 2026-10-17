@@ -18,10 +18,15 @@
   <link rel="stylesheet" href="graph.css">
   <link rel="stylesheet" href="vendor/quill.core.css">
   <link rel="stylesheet" href="rich-editor.css">
+  <link rel="stylesheet" href="panel-sizing.css">
+  <link rel="stylesheet" href="dialog-sizing.css">
 </head>
 <body>
   <header class="app-header">
-    <button id="toggle-sidebar" class="icon-button sidebar-switch" type="button" title="收起目录" aria-label="收起目录" aria-controls="app-sidebar" aria-expanded="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M5.5 8h1M5.5 12h1"/></svg></button>
+    <div class="pane-controls" role="group" aria-label="分栏显示">
+      <button id="toggle-sidebar" class="quiet-button pane-toggle sidebar-switch" type="button" title="收起目录" aria-label="收起目录" aria-controls="app-sidebar" aria-expanded="true"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M5.5 8h1M5.5 12h1"/></svg><span class="pane-toggle-label">收起目录</span></button>
+      <button id="toggle-note-list" class="quiet-button pane-toggle list-toggle" type="button" title="收起笔记列表" aria-label="收起笔记列表" aria-controls="note-library" aria-expanded="true"><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M8 3v14M11 7h4M11 10h4M11 13h4"/></svg><span class="pane-toggle-label">收起列表</span></button>
+    </div>
     <a class="brand" href="#" aria-label="知页首页"><img class="brand-symbol app-logo" src="zhiyue-icon.png" alt="" width="38" height="38"><span>知页<small>留住思考，连起知识</small></span></a>
     <nav class="view-tabs" aria-label="工作区视图">
       <button id="files-tab" class="view-tab active" type="button" aria-pressed="true">笔记</button>
@@ -37,7 +42,7 @@
       <div class="sidebar-heading"><span class="eyebrow">我的知识库</span><button id="new-folder" class="icon-button" type="button" title="在当前文件夹中新建文件夹" aria-label="新建文件夹">＋</button></div>
       <button id="all-notes" class="folder-shortcut selected" type="button"><span aria-hidden="true">▤</span> 全部笔记 <span id="total-count" class="item-count">0</span></button>
       <button id="unfiled-notes" class="folder-shortcut" type="button"><span aria-hidden="true">◇</span> 未归类 <span id="unfiled-count" class="item-count">0</span></button>
-      <div class="folder-section-heading"><span>目录</span><div class="directory-actions"><button id="toggle-note-list" class="icon-button list-toggle" type="button" title="收起笔记列表" aria-label="收起笔记列表" aria-controls="note-library" aria-expanded="true"><svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M8 3v14M11 7h4M11 10h4M11 13h4"/></svg></button><button id="reload-button" class="icon-button" type="button" title="重新读取" aria-label="重新读取">↻</button></div></div>
+      <div class="folder-section-heading"><span>目录</span><div class="directory-actions"><button id="reload-button" class="icon-button" type="button" title="重新读取" aria-label="重新读取">↻</button></div></div>
       <div id="root-drop" class="root-drop" tabindex="0">拖入此处，移至顶层</div>
       </div>
       <ul id="folder-tree" class="folder-tree" aria-label="文件夹与笔记目录" tabindex="-1"></ul>

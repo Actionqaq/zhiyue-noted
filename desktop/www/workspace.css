@@ -181,6 +181,14 @@ dialog{border:1px solid var(--line);box-shadow:0 28px 120px var(--dialog-shadow)
 }
 @media (max-width: 980px) { .list-toggle { display: none; } }
 
+.pane-controls { display: flex; flex-direction: column; gap: 5px; flex: none; }
+.pane-controls .pane-toggle { display: inline-flex; align-items: center; justify-content: flex-start; gap: 7px; height: 30px; padding: 4px 9px; border: 1px solid var(--strong-line); background: var(--soft); color: var(--ink); font-size: 12px; font-weight: 500; }
+.pane-controls .pane-toggle svg { flex: none; }
+.pane-controls .pane-toggle:hover { background: var(--selected); border-color: var(--accent); }
+.pane-controls .pane-toggle[aria-expanded="false"] { background: var(--secondary-bg); color: var(--accent); }
+.pane-controls .pane-toggle:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+@media (max-width: 980px) { .pane-controls .list-toggle { display: none; } }
+
 /* Navigation stays available; a folder header sticks only within its own branch. */
 .sidebar { padding-top: 0; }
 .sidebar-nav { position: sticky; top: 0; z-index: 3; flex: none; margin: 0 -15px; padding: 30px 15px 0; background: var(--sidebar-bg); box-shadow: 0 1px var(--line); }

@@ -1,0 +1,21 @@
+.app-shell { position: relative; --sidebar-default-width: 230px; --sidebar-width: var(--sidebar-custom-width, var(--sidebar-default-width)); }
+.files-workspace { position: relative; --note-list-default-width: 294px; --note-list-width: var(--list-custom-width, var(--note-list-default-width)); }
+.panel-resize-handle { position: absolute; top: 0; bottom: 0; width: 9px; z-index: 5; cursor: col-resize; touch-action: none; user-select: none; }
+.panel-resize-sidebar { left: calc(var(--sidebar-width) - 5px); }
+.panel-resize-list { left: calc(var(--note-list-width) - 5px); }
+.panel-resize-handle::before { content: ''; position: absolute; top: 0; bottom: 0; left: 4px; width: 2px; background: transparent; transition: background-color 120ms; }
+.panel-resize-handle::after { content: ''; position: absolute; top: 50%; left: 2px; width: 5px; height: 30px; margin-top: -15px; border: 1px solid var(--strong-line); border-radius: 5px; background: var(--surface); opacity: .5; }
+.panel-resize-handle:hover::before, .panel-resize-handle:focus-visible::before { background: var(--focus); }
+.panel-resize-handle:hover::after, .panel-resize-handle:focus-visible::after { background: var(--focus); opacity: 1; }
+.panel-resize-handle:focus-visible { outline: none; }
+.is-panel-resizing, .is-panel-resizing * { cursor: col-resize !important; user-select: none !important; }
+.is-panel-resizing :is(.app-shell, .sidebar, .files-workspace, .note-library) { transition: none !important; }
+.is-panel-resizing .panel-resize-handle:focus::before { background: var(--focus); }
+@media (min-width: 981px) {
+  .files-workspace:not(.list-hidden) { grid-template-columns: var(--note-list-width) minmax(0, 1fr); }
+}
+@media (min-width: 1600px) { .app-shell { --sidebar-default-width: 250px; } .files-workspace { --note-list-default-width: 330px; } }
+@media (max-width: 1080px) { .app-shell { --sidebar-default-width: 195px; } .files-workspace { --note-list-default-width: 245px; } }
+@media (max-width: 780px) { .app-shell { --sidebar-default-width: 170px; } }
+@media (max-width: 500px) { .app-shell { --sidebar-default-width: 132px; } .panel-resize-handle { display: none; } }
+@media (prefers-reduced-motion: reduce) { .panel-resize-handle::before { transition: none; } }

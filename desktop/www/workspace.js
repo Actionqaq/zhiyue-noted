@@ -12,6 +12,8 @@ import { createReadingExport } from './reading-export.js';
 import { createReadingImport } from './reading-import.js';
 import { createRichEditor } from './rich-editor.js';
 import { renderRichBody, normalizeRichBody, richBodyToText } from './rich-body.js';
+import { createPanelSizing } from './panel-sizing.js';
+import { createDialogSizing } from './dialog-sizing.js';
 
 const $ = id => document.getElementById(id);
 const noteBodyLimitBytes = 1024 * 1024;
@@ -1135,13 +1137,15 @@ function showContextMenu(event, keyboard = false) {
   if (!state.loaded || state.busy || state.drag || document.querySelector('dialog[open]')) return;
   const target = event.target;
   if (!(target instanceof Element) || target.closest('input,textarea,select,[contenteditable],form')) return;
-  if (state.view !== 'files' && !target.closest('.sidebar')) return;
+  if (state.view !== 'files' && !target.closest('.sidebar,.app-header')) return;
   const noteButton = target.closest('.note-button, .tree-note-button');
   const folderRow = target.closest('.folder-row');
   const shortcut = target.closest('#all-notes,#unfiled-notes,#root-drop');
   const blankSidebar = target.closest('.sidebar') && !target.closest('button');
   const blankLibrary = target.closest('.note-library') && !target.closest('button,summary');
-  if (!noteButton && !folderRow && !shortcut && !blankSidebar && !blankLibrary) return;
+  const blankReading = target.closest('.reading-pane') && !target.closest('button,a,summary');
+  const blankHeader = target.closest('.app-header') && !target.closest('button,a');
+  if (!noteButton && !folderRow && !shortcut && !blankSidebar && !blankLibrary && !blankReading && !blankHeader) return;
   const items = [];
   let title;
   let trigger;
@@ -1171,13 +1175,25 @@ function showContextMenu(event, keyboard = false) {
     add('下移', () => nudgeFolder(1, id), { disabled: index >= family.length - 1 });
     if (folder.parentId != null) add('移至顶层', () => moveFolder(id, null, null));
     add('删除空文件夹', () => deleteFolder(id), { danger: true });
+  } else if (blankReading && state.note) {
+    const id = state.note.id;
+    title = state.note.question; trigger = $('note-title');
+    add('编辑笔记', () => editNote(id));
+    add('编辑属性', () => editNote(id, { properties: true }));
+    add('在目录中定位', () => locateCurrentNote());
   } else {
-    const parentId = blankLibrary ? currentParent() : null;
-    title = blankLibrary ? $('list-heading').textContent : shortcut?.id === 'unfiled-notes' ? '未归类' : '知识库顶层';
-    trigger = shortcut || (blankLibrary ? $('note-list') : $('folder-tree'));
+    const parentId = blankLibrary || blankReading || blankHeader ? currentParent() : null;
+    title = blankHeader ? '知页' : blankReading ? '笔记' : blankLibrary ? $('list-heading').textContent : shortcut?.id === 'unfiled-notes' ? '未归类' : '知识库顶层';
+    trigger = blankHeader ? $('files-tab') : blankReading ? $('empty-create') : shortcut || (blankLibrary ? $('note-list') : $('folder-tree'));
     add('新建笔记', () => openEditor(null, { folderId: parentId, returnView }));
     if (shortcut?.id !== 'unfiled-notes') add('新建文件夹', () => openFolderDialog(null, parentId));
     add('重新读取', () => reloadAll());
+  }
+  if (blankHeader || blankReading) {
+    add(document.querySelector('.app-shell').classList.contains('sidebar-hidden') ? '展开目录' : '收起目录', () => $('toggle-sidebar').click());
+    if (state.view === 'files' && window.matchMedia('(min-width: 981px)').matches) {
+      add($('files-view').classList.contains('list-hidden') ? '展开笔记列表' : '收起笔记列表', () => $('toggle-note-list').click());
+    }
   }
   event.preventDefault();
   closeContextMenu();
@@ -1244,13 +1260,41 @@ contextMenu.addEventListener('keydown', event => {
     buttons[next]?.focus({ preventScroll: true });
   }
 });
+function allowNativeContextMenu(event, keyboard = false) {
+  const target = event.target;
+  if (!(target instanceof Element)) return false;
+  if (target.closest('input,textarea,select') || target.isContentEditable) return true;
+  if (target.matches('img') && target.closest('.note-body,.note-cover,.review-answer')) return true;
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed) return false;
+  for (let index = 0; index < selection.rangeCount; index++) {
+    const range = selection.getRangeAt(index);
+    if (keyboard && range.intersectsNode(target)) return true;
+    // Element rectangles include blank margins; only selected text should keep its native menu.
+    for (const text of keyboard ? [] : target.childNodes) {
+      if (text.nodeType !== Node.TEXT_NODE || !range.intersectsNode(text)) continue;
+      const textRange = document.createRange();
+      textRange.selectNodeContents(text);
+      if (range.startContainer === text) textRange.setStart(text, range.startOffset);
+      if (range.endContainer === text) textRange.setEnd(text, range.endOffset);
+      if ([...textRange.getClientRects()].some(rect => event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom)) return true;
+    }
+  }
+  return false;
+}
 document.addEventListener('contextmenu', event => {
   if (event.defaultPrevented) return;
   if (contextMenu.contains(event.target)) { event.preventDefault(); return; }
-  closeContextMenu(); showContextMenu(event);
+  closeContextMenu();
+  if (allowNativeContextMenu(event)) return;
+  event.preventDefault();
+  showContextMenu(event);
 });
 document.addEventListener('keydown', event => {
-  if (event.key === 'ContextMenu' || event.key === 'F10' && event.shiftKey) showContextMenu(event, true);
+  if (event.defaultPrevented || !(event.key === 'ContextMenu' || event.key === 'F10' && event.shiftKey)) return;
+  if (allowNativeContextMenu(event, true)) return;
+  event.preventDefault();
+  showContextMenu(event, true);
 });
 document.addEventListener('pointerdown', event => { if (!contextMenu.contains(event.target)) closeContextMenu(); }, true);
 document.addEventListener('scroll', event => { if (!contextMenu.contains(event.target)) closeContextMenu(); }, true);
@@ -1404,7 +1448,10 @@ const sidebarNav = document.querySelector('.sidebar-nav');
 new ResizeObserver(() => {
   document.querySelector('.sidebar').style.setProperty('--sidebar-nav-height', `${sidebarNav.getBoundingClientRect().height}px`);
 }).observe(sidebarNav);
-workspaceMemory = createWorkspaceMemory(state, { renderTree, renderCategories, renderNotes, selectNote, setView });
+const panelSizing = createPanelSizing();
+const dialogSizing = createDialogSizing();
+workspaceMemory = createWorkspaceMemory(state, { renderTree, renderCategories, renderNotes, selectNote, setView,
+  restoreSizes: directory => { panelSizing.restore(directory); dialogSizing.restore(directory); } });
 async function initializeWorkspace() {
   if (await reloadAll()) await workspaceMemory.restore();
   await drafts.initialize();
