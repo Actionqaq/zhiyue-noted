@@ -90,7 +90,17 @@ desktop/
 
 ## 当前范围与来源
 
-正文支持轻量富文本、内部笔记链接和插图；每篇文字最多 1 MiB，排版数据最多 4 MiB / 20,000 个片段，按 UTF-8 计算。图片单独保存在附件目录，正文图片和封面均支持 PNG/JPEG，单张最多 5 MiB。尚未实现 Word 文档分页或 DOCX 导入、完整 Markdown 渲染、Obsidian 导入和云同步，也不会自动导入旧 Java 版数据库。
+正文支持轻量富文本、内部笔记链接和插图。以下是单篇笔记、单张图片的限制，不是整个知识库的总容量：
+
+| 项目 | 上限 | 计入内容 |
+| --- | --- | --- |
+| 单篇正文 | 1 MiB | 文字、链接等文本内容，不含图片文件本身 |
+| 单篇排版数据 | 4 MiB，且不超过 20,000 个片段 | 文字、格式、图片引用及位置信息，不含图片文件本身 |
+| 单张正文图片或封面 | 5 MiB | PNG/JPEG 图片文件，另存在 `assets/` 附件目录 |
+
+文字和排版数据按 UTF-8 字节计算。界面的“正文容量”不统计图片文件大小，也不代表知识库总占用；实际磁盘占用还包括图片附件、备份和草稿。例如，插入 3 张各 2 MiB 的图片，会额外占用约 6 MiB 磁盘空间。
+
+尚未实现 Word 文档分页或 DOCX 导入、完整 Markdown 渲染、Obsidian 导入和云同步，也不会自动导入旧 Java 版数据库。
 
 桌面源码起源于 [study-review-assistant](https://github.com/Actionqaq/study-review-assistant) 的 `desktop/` 目录，基于提交 [`e6e28ce`](https://github.com/Actionqaq/study-review-assistant/commit/e6e28ce1c19fdd7c90e918bf919ec40ad7106269) 独立维护，早期历史保留在来源仓库。
 
