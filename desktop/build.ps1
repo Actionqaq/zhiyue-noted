@@ -1,4 +1,4 @@
-param([switch]$SkipTests)
+﻿param([switch]$SkipTests)
 $ErrorActionPreference = 'Stop'
 $desktopRoot = $PSScriptRoot
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
@@ -40,7 +40,15 @@ $notice = @'
 知页 · Windows x64
 
 完整解压 ZIP，双击 StudyReview.exe，保留同目录文件及 www 文件夹。
-需预装 .NET Framework 4.8 和 WebView2 Runtime；本包不内置，也不会自动安装。
+支持 Windows 10 或更新版本的 x64 系统。
+便携 ZIP 需预装 .NET Framework 4.8 和 WebView2 Runtime；ZIP 不自动安装依赖。
+也可使用同版本 Zhiyue-Setup-Windows-x64-*.exe 安装版：逐项检测，已满足要求的依赖直接跳过。
+只对缺少或版本不足的依赖，征得同意后从微软官网下载、验证签名并安装，需联网；.NET 可能需要管理员许可或重启。
+安装包不会自动重启；若提示需要重启，请重启电脑后重新运行安装包。
+已有知页时先询问是否更新，默认不更新；先退出知页。更新与卸载保留本地笔记，不卸载共享运行环境。
+安装版完成后从开始菜单打开知页；便携版继续直接打开 StudyReview.exe。
+安装版目录中的 zhiyue-install.ini 是卸载身份标记，请保留；遇到路径链接、文件占用或权限问题时会停止操作。
+知页安装器不修改环境变量、默认程序或防火墙规则；经同意补装或升级的微软共享运行环境属于系统变更。
 运行环境就绪后可离线使用，无须 Java、MySQL 或另行启动服务。
 
 编辑：选中文字后设置格式；Ctrl+V 粘贴图片或点击“＋ 图片”。点击图片，拖动四角等比缩放，也可输入宽度。

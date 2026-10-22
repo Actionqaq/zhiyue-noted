@@ -4,13 +4,18 @@ Windows 本地笔记软件：用文件夹整理笔记，用关系图连接知识
 
 ## 启动
 
-1. 获取编译好的 `StudyReview-Windows-x64-*.zip`，**完整解压**后双击 `StudyReview.exe`。GitHub 的 **Code → Download ZIP** 下载的是源码，不能直接运行。
-2. 保留同目录的 DLL、配置文件和 `www/`，不要只复制 EXE。
-3. 电脑需为 Windows x64，并已安装以下运行环境：
-   - [.NET Framework 4.8 运行时](https://dotnet.microsoft.com/en-us/download/dotnet-framework/net48)
-   - [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/consumer/)
+支持 Windows 10 或更新版本的 x64 系统。发布包提供两种用法，GitHub 的 **Code → Download ZIP** 是源码，不能直接运行。
 
-**当前程序包不内置或自动安装这两个运行环境；已具备时可解压即用、离线运行。** 无须 Java、MySQL、Node.js 或另行启动后端服务。
+- **安装版**：运行 `Zhiyue-Setup-Windows-x64-*.exe`。安装包逐项检查 [.NET Framework 4.8](https://dotnet.microsoft.com/en-us/download/dotnet-framework/net48)（或更高版本）与 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/consumer/)（114 或更高版本），**已有且满足要求的依赖不下载、不重复安装**；缺少或版本不足时，征得同意后从微软官网下载并验证签名。首次补装需联网，.NET 安装可能要求管理员许可或重启；不会自动重启，提示重启后请重启并重新运行安装包。安装完成可从开始菜单打开知页。
+- **便携版**：完整解压 `StudyReview-Windows-x64-*.zip`，双击 `StudyReview.exe`；保留同目录 DLL、配置与 `www/`。便携版不自动安装依赖，需先具备上述运行环境。
+
+安装版默认放在当前用户的 `%LOCALAPPDATA%\Programs\Zhiyue`。发现目标位置已有知页时，先询问是否更新，默认“不更新”；请先退出正在运行的知页。更新与卸载保留独立数据目录中的笔记、图片和草稿，不卸载共享运行环境。安装版和便携版默认读取同一数据目录，切换版本前仍建议备份。
+
+安装器不修改系统环境变量、默认程序或防火墙规则。缺少依赖时，经同意执行的微软安装器会安装或升级相应共享运行环境，不能将此理解为“系统零改动”。安装与卸载不能同时运行；遇到路径链接、文件占用或权限问题会停止，卸载也会核对安装标记与实际路径，避免在错误位置删除文件。请保留程序目录中的 `zhiyue-install.ini`。
+
+知页程序与安装包目前未做发布者数字签名；微软依赖安装器的签名会单独验证。可使用随安装包发布的 `.sha256` 文件核对下载是否完整。
+
+运行环境就绪后可离线使用，无须 Java、MySQL、Node.js 或另行启动后端服务。
 
 常用操作：编辑器中按 `Ctrl+S` 保存，按 `Ctrl+F` 查找；关系图右下角可“查找节点 / 居中全部”，右键连线可解除关联。
 
@@ -63,7 +68,9 @@ desktop/
 ├── www/                     笔记、关系图和复习界面
 ├── Assets/                  应用图标
 ├── tests/                   存储、导入导出与前端逻辑检查
-└── build.ps1                构建与打包
+├── installer/               运行依赖检测与 Windows 安装器
+├── build.ps1                构建便携 ZIP
+└── build-installer.ps1       从便携发布目录生成安装 EXE
 ```
 
 开发机需安装 .NET SDK 和 .NET Framework 4.8 Developer / Targeting Pack，首次还原依赖需连接 NuGet。在仓库根目录执行：
@@ -73,6 +80,18 @@ desktop/
 ```
 
 脚本运行存储和导入导出检查、构建 Release，并在 `desktop/dist/` 生成程序目录与 ZIP。检查已通过且未改相关逻辑时，可加 `-SkipTests` 跳过重复检查。图标来源与导出方式见 [图标说明](desktop/Assets/README.md)。
+
+生成安装版还需 [NSIS 3 Unicode 编译器](https://nsis.sourceforge.io/Download)，可解压官方 ZIP 使用，无须安装到系统。将下面路径替换为本次生成的发布目录与 `makensis.exe`：
+
+```powershell
+.\desktop\build-installer.ps1 -ReleaseDirectory '.\desktop\dist\StudyReview-Windows-x64-YYYYMMDD-HHMMSS' -MakeNsis 'D:\Tools\NSIS\makensis.exe'
+```
+
+产物为 `desktop/dist/Zhiyue-Setup-Windows-x64-*.exe` 及对应 SHA256 文件。只打包程序文件，不包含默认数据目录。依赖决策检查：`powershell.exe -NoProfile -ExecutionPolicy Bypass -File desktop/tests/InstallerTests.ps1`；这些检查通过模拟状态和安装结果验证，不会安装或卸载本机依赖。
+
+原生安装检查可运行 `desktop/tests/InstallerNativeTests.ps1 -MakeNsis <编译器路径>`；文件安装与卸载检查可运行 `desktop/tests/InstallerPayloadTests.ps1 -MakeNsis <编译器路径> -ReleaseDirectory <发布目录>`。后者需先构建安装包、且本机依赖已齐全；检查只在 `output/` 使用隔离数据，不注册真实卸载项、不创建开始菜单快捷方式。
+
+签名拒绝、文件操作边界、安装身份及并发检查分别见 `InstallerSignatureTests.ps1`、`InstallerFileSafetyTests.ps1`、`InstallerIdentityTests.ps1`、`InstallerConcurrencyTests.ps1`（后面三项同样传入 `-MakeNsis`）。隔离检查不能替代干净 Windows 上的真实依赖安装、UAC 与重启验证。
 
 搜索规则检查可使用 Node.js 内置测试运行器：`node --test desktop/tests/search-utils.test.mjs`，不需要安装 npm 依赖。
 正文链接解析检查：`node --test desktop/tests/note-links.test.mjs`。
