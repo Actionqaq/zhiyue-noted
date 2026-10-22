@@ -29,6 +29,69 @@ class RichBodyTests
             bitmap.Save(stream, ImageFormat.Png); return "data:image/png;base64," + Convert.ToBase64String(stream.ToArray());
         }
     }
+    static void FloatingImages(string root)
+    {
+        string path = Path.Combine(root, "floating"), filename = Path.Combine(path, "workspace.json");
+        var store = new FileStore(path);
+        string imageId = (string)Send(store, "POST", "/body-images", new { dataUrl = Picture() }, 201)["id"];
+        string oldImage = Delta(new { insert = new { image = imageId }, attributes = new { width = "50.0%", imageLayout = "inline" } }, Text("\n"));
+        var saved = Send(store, "POST", "/cards", Note(oldImage), 201);
+        Check(((string)saved["richBody"]).Contains("\"width\":\"50%\"") && !((string)saved["richBody"]).Contains("imageLayout"), "Legacy widths and inline layout normalize without a format upgrade");
+        Check(Json.Deserialize<FileStore.Workspace>(File.ReadAllText(filename)).version == 2, "Old image formatting remains version two");
+        string original = File.ReadAllText(filename);
+        Send(new FileStore(path), "GET", "/cards", null, 200);
+        Check(File.ReadAllText(filename) == original, "Reading version two never rewrites or upgrades the file");
+
+        string floating = Delta(Text("正文\n"), new { insert = new { image = imageId }, attributes = new { width = "50.5%", imageLayout = "overlay", imageX = 90, imageY = 240.25 } }, Text("\n"));
+        saved = Send(store, "PUT", "/cards/1", Note(floating), 200);
+        Check(Json.Deserialize<FileStore.Workspace>(File.ReadAllText(filename)).version == 3, "Custom image layouts explicitly upgrade the workspace to version three");
+        Check((string)Send(new FileStore(path), "GET", "/cards/1", null, 200)["richBody"] == (string)saved["richBody"], "Floating image geometry survives restart");
+        string stable = File.ReadAllText(filename);
+        foreach (object attributes in new object[] {
+            new { width = "4.9%" }, new { width = "100.1%" }, new { width = "50.55%" }, new { width = 50 },
+            new { width = "50%;position:fixed" }, new { imageLayout = "outside" }, new { imageX = 0 },
+            new { imageLayout = "wrap-left", imageY = 1 }, new { imageLayout = "overlay", imageX = -1 },
+            new { imageLayout = "overlay", imageX = 100.1 }, new { imageLayout = "overlay", imageY = 100001 },
+            new { imageLayout = "overlay", imageY = -0.1 }, new { imageLayout = "overlay", imageY = "10" },
+            new { imageLayout = "overlay", imageY = true }
+        }) Send(store, "PUT", "/cards/1", Note(Delta(new { insert = new { image = imageId }, attributes }, Text("\n"))), 400);
+        foreach (object attributes in new object[] { new { width = "50%" }, new { imageLayout = "overlay" }, new { imageX = 1 }, new { imageY = 1 } })
+            Send(store, "PUT", "/cards/1", Note(Delta(Text("文字", attributes), Text("\n"))), 400);
+        Send(store, "PUT", "/cards/1", Note("{\"ops\":[{\"insert\":{\"image\":\"" + imageId + "\"},\"attributes\":{\"imageLayout\":\"overlay\",\"imageY\":1e309}}]}"), 400);
+        Check(File.ReadAllText(filename) == stable, "Rejected image geometry never changes the saved workspace");
+        Check(RichBody.StorageVersion(Delta(new { insert = new { image = imageId }, attributes = new { width = "5%" } })) == 3, "Custom inline widths require version three");
+        Check(RichBody.Normalize(Delta(new { insert = new { image = imageId }, attributes = new { width = "100.0%", imageLayout = "overlay", imageX = 100, imageY = 100000 } })).Contains("100%"), "Geometry limits and width canonicalization accept valid boundaries");
+
+        var snapshot = (FileStore.ReadingSnapshot)store.PrepareReadingExport(Body(new { scope = "all" })).body;
+        string html = ReadingExport.Render(snapshot);
+        Check(html.Contains("image-layout-overlay") && html.Contains("width:50.5%;left:49.5%;top:240.25px"), "HTML preserves image placement and clamps the image inside the body");
+        Check(html.Contains("min-height:max(calc(240.25px + 50.5cqw))") && html.Contains("container-type:inline-size"), "HTML reserves full floating image height above related notes");
+        var payload = ReadingImport.ParseHtml(html);
+        Check(payload.version == 3 && html.Contains("data-version=\"3\""), "Floating image sharing payload declares version three");
+        var receiver = new FileStore(Path.Combine(path, "imported"));
+        payload.version = 2;
+        Check(receiver.ValidateReadingImport(payload).status == 400 && receiver.ImportReading(payload).status == 400, "Old format labels cannot smuggle floating image content");
+        payload.version = 3;
+        Check(receiver.ImportReading(payload).status == 201, "Floating image reading export can be imported");
+        var imported = Send(new FileStore(Path.Combine(path, "imported")), "GET", "/cards/1", null, 200);
+        Check(((string)imported["richBody"]).Contains("\"imageLayout\":\"overlay\"") && ((string)imported["richBody"]).Contains("240.25"), "HTML import and restart retain floating image geometry");
+        foreach (string layout in new[] { "wrap-left", "wrap-right" }) {
+            string wrapped = Delta(new { insert = new { image = imageId }, attributes = new { width = "25%", imageLayout = layout } }, Text("旁边的文字\n"));
+            string result = RichBody.RenderHtml(wrapped, new Dictionary<long,FileStore.Note>(), snapshot.bodyImageDataUrls);
+            Check(result.Contains("image-layout-" + layout), "HTML preserves " + layout);
+        }
+        Send(store, "PUT", "/cards/1", Note(null, "改回纯文本"), 200);
+        Check(Json.Deserialize<FileStore.Workspace>(File.ReadAllText(filename)).version == 3 && Json.Deserialize<FileStore.Workspace>(File.ReadAllText(filename + ".bak")).version == 3, "Subsequent saves and backups never downgrade a version three workspace");
+
+        string draftPath = Path.Combine(path, "draft-only");
+        var draftStore = new FileStore(draftPath);
+        string draftImage = (string)Send(draftStore, "POST", "/body-images", new { dataUrl = Picture() }, 201)["id"];
+        string draftBody = floating.Replace(imageId, draftImage);
+        Send(draftStore, "PUT", "/editor-draft", new { noteId = (long?)null, folderId = (long?)null, question = "浮动草稿", answer = "", category = "", richBody = draftBody, baseline = (string)null }, 200);
+        Check(Json.Deserialize<FileStore.Workspace>(File.ReadAllText(Path.Combine(draftPath, "workspace.json"))).version == 3, "Saving a floating draft also guards the workspace with version three");
+        var draft = Send(new FileStore(draftPath), "GET", "/editor-draft", null, 200);
+        Check(Convert.ToInt32(draft["version"]) == 3 && ((string)draft["richBody"]).Contains("240.25"), "Draft geometry and its explicit format version survive restart");
+    }
     static void Main()
     {
         string root = Path.Combine(Path.GetTempPath(), "zhiyue-rich-" + Guid.NewGuid().ToString("N"));
@@ -123,6 +186,7 @@ class RichBodyTests
             Check(rejected && !File.Exists(target), "Export refuses files beyond the re-import limit without writing a partial file");
             Send(store, "PUT", "/cards/" + id, Note(null, "显式改回纯文本"), 200);
             Check(Send(store, "GET", "/cards/" + id, null, 200)["richBody"] == null, "Explicit null allows a deliberate plain-text replacement");
+            FloatingImages(root);
             Console.WriteLine("PASS " + checks + " rich body checks");
         } catch (Exception error) { Console.Error.WriteLine(error); Environment.ExitCode = 1; }
         finally {

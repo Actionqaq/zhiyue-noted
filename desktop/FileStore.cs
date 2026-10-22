@@ -56,7 +56,7 @@ namespace StudyReviewDesktop
                     bool changed = false;
                     ApiResponse result = Dispatch(next, method, path, body, ref changed, createdAssets);
                     if (changed) {
-                        if (next.notes.Any(n => n.richBody != null)) next.version = 2;
+                        next.version = Math.Max(next.version, next.notes.Select(n => RichBody.StorageVersion(n.richBody)).DefaultIfEmpty(1).Max());
                         Persist(next);
                         var previous = state;
                         state = next;
@@ -162,7 +162,7 @@ namespace StudyReviewDesktop
         static Dictionary<long,ImportImage> ValidateImport(ReadingImport.Document document, out Dictionary<string,ImportImage> bodyImages)
         {
             bodyImages = new Dictionary<string, ImportImage>(StringComparer.Ordinal);
-            if (document == null || document.format != "zhiyue-html" || (document.version != 1 && document.version != 2)) Fail(400,"不支持此知页数据版本。");
+            if (document == null || document.format != "zhiyue-html" || (document.version != 1 && document.version != 2 && document.version != 3)) Fail(400,"不支持此知页数据版本。");
             if (string.IsNullOrWhiteSpace(document.title) || document.title.Length > 500) Fail(400,"知识库标题不能为空或超过 500 字符。");
             if (document.notes == null || document.folders == null || document.relations == null || document.covers == null || document.notes.Count > 10000 || document.folders.Count > 10000 || document.relations.Count > 10000 || document.covers.Count > 10000) Fail(400,"导入列表无效或超过 10000 项。");
             if (document.notes.Any(n=>n==null||n.id<=0||n.id>9007199254740991L) || document.folders.Any(f=>f==null||f.id<=0||f.id>9007199254740991L)) Fail(400,"导入编号无效。");
@@ -241,7 +241,7 @@ namespace StudyReviewDesktop
                         string path = Path.Combine(assets, bodyImageIds[image.Key]);
                         createdAssets.Add(path); WriteFile(path, image.Value.bytes);
                     }
-                    if (next.notes.Any(n => n.richBody != null)) next.version = 2;
+                    next.version = Math.Max(next.version, next.notes.Select(n => RichBody.StorageVersion(n.richBody)).DefaultIfEmpty(1).Max());
                     ValidateLoaded(next);Persist(next);state=next;
                     return Reply(201,new{folderId=rootId,noteCount=document.notes.Count,folderCount=document.folders.Count+1,relationCount=document.relations.Count});
                 } catch(CommandError error) { foreach(string file in createdAssets)TryDelete(file);return Reply(error.Status,new{message=error.Message}); }
@@ -270,7 +270,8 @@ namespace StudyReviewDesktop
                     EnsureBodyImages(draft.richBody);
                     draft.savedAt = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
                     PersistEditorDraft(draft);
-                    if (draft.richBody != null && next.version < 2) { next.version = 2; changed = true; }
+                    int requiredVersion = RichBody.StorageVersion(draft.richBody);
+                    if (next.version < requiredVersion) { next.version = requiredVersion; changed = true; }
                     return Reply(200, draft);
                 }
                 if (method == "DELETE") { File.Delete(draftFile); return Reply(204); }
@@ -474,6 +475,7 @@ namespace StudyReviewDesktop
             try {
                 var fields = Fields(json.DeserializeObject(File.ReadAllText(draftFile, Encoding.UTF8)));
                 EditorDraft draft = DraftFields(fields);
+                if (fields.TryGetValue("version", out object rawVersion) && (!(rawVersion is int version) || version < draft.version || version > 3)) Fail(400, "草稿版本不受支持。");
                 if (!fields.TryGetValue("savedAt", out object value) || !(value is string)
                     || !DateTime.TryParseExact((string)value, "O", CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out DateTime savedAt)
                     || savedAt.Kind != DateTimeKind.Utc) Fail(400, "草稿保存时间无效");
@@ -503,7 +505,7 @@ namespace StudyReviewDesktop
             if (answer.Length > DraftBodyLimit) Fail(400, "草稿正文超出长度限制，请拆分后继续编辑。");
             return new EditorDraft {
                 noteId = OptionalId(fields, "noteId", true), folderId = OptionalId(fields, "folderId", true),
-                question = DraftText(fields, "question", 500), answer = answer, richBody = richBody,
+                question = DraftText(fields, "question", 500), answer = answer, richBody = richBody, version = RichBody.StorageVersion(richBody),
                 category = DraftText(fields, "category", 100), baseline = (string)baseline
             };
         }
@@ -685,9 +687,9 @@ namespace StudyReviewDesktop
         static void ValidateLoaded(Workspace data)
         {
             Action<bool> need = condition => { if (!condition) throw new InvalidDataException("知识库结构或引用无效"); };
-            need(data != null && (data.version == 1 || data.version == 2) && data.notes != null && data.folders != null && data.reviews != null && data.relations != null && data.layout != null && data.covers != null && data.nextIds != null);
+            need(data != null && (data.version == 1 || data.version == 2 || data.version == 3) && data.notes != null && data.folders != null && data.reviews != null && data.relations != null && data.layout != null && data.covers != null && data.nextIds != null);
             foreach (Note note in data.notes) if (note?.richBody != null) {
-                need(data.version >= 2); note.richBody = RichBody.Normalize(note.richBody); note.answer = RichBody.ToAnswer(note.richBody);
+                need(data.version >= RichBody.StorageVersion(note.richBody)); note.richBody = RichBody.Normalize(note.richBody); note.answer = RichBody.ToAnswer(note.richBody);
             }
             need(data.notes.All(n => n != null && n.id > 0 && !string.IsNullOrWhiteSpace(n.question) && n.question.Length <= 500 && !string.IsNullOrWhiteSpace(n.answer) && Encoding.UTF8.GetByteCount(n.answer) <= NoteBodyLimit && !string.IsNullOrWhiteSpace(n.category) && n.category.Length <= 100));
             need(data.folders.All(f => f != null && f.id > 0 && !string.IsNullOrWhiteSpace(f.name) && f.name.Length <= 100 && (f.description == null || f.description.Length <= 1000) && f.position > 0));
@@ -725,7 +727,7 @@ namespace StudyReviewDesktop
         public class GraphLayouts { public List<Position> vertical; public List<Position> horizontal; public List<Position> legacy; }
         public class NextIds { public long note; public long folder; public long review; }
         public class Note { public long id; public string question; public string answer; public string category; public long? chapterId; public string richBody; }
-        public class EditorDraft { public long? noteId; public long? folderId; public string question; public string answer; public string category; public string baseline; public string savedAt; public string richBody; }
+        public class EditorDraft { public long? noteId; public long? folderId; public string question; public string answer; public string category; public string baseline; public string savedAt; public string richBody; public int version; }
         public class Folder { public long id; public long? parentId; public string name; public string description; public int position; }
         public class Review { public long id; public long cardId; public bool remembered; public string reviewedAt; }
         public class Relation { public long sourceId; public long targetId; }

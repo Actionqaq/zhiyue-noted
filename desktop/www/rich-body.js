@@ -1,20 +1,20 @@
 import { createNoteLink, parseNoteLinks } from './note-links.js';
+import { normalizeImageAttributes, applyImageLayout, observeImageLayout } from './image-layout.js';
 
 export const BODY_IMAGE_ORIGIN = 'https://assets.study.local/';
 export const BODY_IMAGE_ID = /^body-[a-f0-9]{32}\.(?:png|jpg)$/;
 const sizes = new Set(['14px', '16px', '20px', '24px', '32px']);
-const widths = new Set(['50%', '75%', '100%']);
 const color = /^#(?:[a-f0-9]{3}|[a-f0-9]{6})$/i;
-const attributeNames = ['bold', 'italic', 'underline', 'strike', 'code', 'color', 'background', 'size', 'noteLink', 'header', 'list', 'align', 'blockquote', 'width'];
+const attributeNames = ['bold', 'italic', 'underline', 'strike', 'code', 'color', 'background', 'size', 'noteLink', 'header', 'list', 'align', 'blockquote'];
+const imageLayoutObservers = new WeakMap();
 
 function attributesOf(value, image = false) {
+  if (image) return normalizeImageAttributes(value);
   const result = {};
   if (!value || typeof value !== 'object' || Array.isArray(value)) return result;
   for (const name of attributeNames) {
     const item = value[name];
-    if (image) {
-      if (name === 'width' && widths.has(item)) result.width = item;
-    } else if (['bold', 'italic', 'underline', 'strike', 'code', 'blockquote'].includes(name)) {
+    if (['bold', 'italic', 'underline', 'strike', 'code', 'blockquote'].includes(name)) {
       if (item === true) result[name] = true;
     } else if ((name === 'color' || name === 'background') && typeof item === 'string' && color.test(item)) result[name] = item.length === 4 ? '#' + [...item.slice(1).toLowerCase()].map(character => character + character).join('') : item.toLowerCase();
     else if (name === 'size' && sizes.has(item)) result.size = item;
@@ -98,6 +98,8 @@ export function richBodyToText(value) {
 }
 
 export function renderRichBody(container, note, { getNoteTitle = () => undefined } = {}) {
+  imageLayoutObservers.get(container)?.destroy();
+  imageLayoutObservers.delete(container);
   const rich = normalizeRichBody(note?.richBody);
   container.classList.toggle('rich-body', Boolean(rich));
   if (!rich) return false;
@@ -142,7 +144,7 @@ export function renderRichBody(container, note, { getNoteTitle = () => undefined
       const image = document.createElement('img');
       image.src = BODY_IMAGE_ORIGIN + op.insert.image;
       image.alt = '笔记图片'; image.loading = 'lazy'; image.draggable = false;
-      image.style.width = op.attributes?.width || '100%';
+      applyImageLayout(image, op.attributes);
       image.addEventListener('error', () => { image.alt = '图片暂时无法读取'; image.classList.add('image-unavailable'); }, { once: true });
       line.push(image); continue;
     }
@@ -153,6 +155,12 @@ export function renderRichBody(container, note, { getNoteTitle = () => undefined
     }
   }
   if (line.length) finishLine();
-  container.replaceChildren(fragment);
+  if (rich.ops.some(op => typeof op.insert !== 'string' && op.attributes?.imageLayout)) {
+    const content = document.createElement('div');
+    content.className = 'rich-body-content';
+    content.append(fragment);
+    container.replaceChildren(content);
+    imageLayoutObservers.set(container, observeImageLayout(content));
+  } else container.replaceChildren(fragment);
   return true;
 }

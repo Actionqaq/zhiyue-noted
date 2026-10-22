@@ -1,0 +1,18 @@
+.editor-image-controls { position: fixed; inset: 0; z-index: 5; pointer-events: none; }
+.editor-image-controls[hidden] { display: none; }
+.editor-image-selection { position: fixed; box-sizing: border-box; border: 2px solid var(--accent); border-radius: 6px; pointer-events: none; box-shadow: 0 0 0 1px var(--surface); }
+.editor-image-resize { position: absolute; width: 13px; height: 13px; padding: 0; border: 2px solid var(--accent); border-radius: 4px; background: var(--surface); pointer-events: auto; touch-action: none; box-shadow: 0 1px 5px var(--shadow-subtle); }
+.editor-image-resize-nw { left: -7px; top: -7px; cursor: nwse-resize; }
+.editor-image-resize-ne { right: -7px; top: -7px; cursor: nesw-resize; }
+.editor-image-resize-sw { left: -7px; bottom: -7px; cursor: nesw-resize; }
+.editor-image-resize-se { right: -7px; bottom: -7px; cursor: nwse-resize; }
+.editor-image-resize:hover, .editor-image-resize:focus-visible { background: var(--selected); outline: 2px solid var(--focus); outline-offset: 2px; }
+.editor-image-dimensions { position: absolute; right: 8px; bottom: 8px; max-width: calc(100% - 16px); padding: 3px 7px; border: 1px solid var(--strong-line); border-radius: 5px; background: var(--surface); color: var(--muted); font-size: 10px; line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.editor-image-move { position: absolute; left: 50%; top: 8px; transform: translateX(-50%); padding: 5px 9px; border: 1px solid var(--accent); border-radius: 7px; background: var(--surface); color: var(--accent); font-size: 11px; line-height: 1.4; white-space: nowrap; box-shadow: 0 2px 8px var(--shadow-subtle); cursor: grab; touch-action: none; pointer-events: auto; }
+.editor-image-move[hidden] { display: none; }
+.editor-image-move:hover, .editor-image-move:focus-visible { background: var(--selected); outline: 2px solid var(--focus); outline-offset: 2px; }
+.editor-image-ghost { position: fixed; display: block; max-width: none; margin: 0; border-radius: 6px; object-fit: contain; opacity: .82; pointer-events: none; user-select: none; }
+.editor-image-controls.is-dragging .editor-image-selection { border-style: dashed; }
+.editor-image-controls.is-dragging .editor-image-move { cursor: grabbing; }
+.is-image-manipulating, .is-image-manipulating * { user-select: none !important; }
+.is-image-manipulating .ql-editor { caret-color: transparent; }

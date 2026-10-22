@@ -24,8 +24,8 @@ export function createEditorDrafts(actions) {
     queue = operation.catch(() => {});
     return operation;
   }
-  function snapshot(editor) {
-    return { noteId: editor.id, folderId: editor.targetFolder, ...contentValues(actions.getValues()), baseline: editor.baseline };
+  function snapshot(editor, values) {
+    return { noteId: editor.id, folderId: editor.targetFolder, ...contentValues(values), baseline: editor.baseline };
   }
   function contentValues(values) {
     return { question: values.question, answer: values.answer, category: values.category, richBody: values.richBody ?? null };
@@ -46,7 +46,7 @@ export function createEditorDrafts(actions) {
     clearTimeout(timer); timer = null;
     const editor = actions.getEditor();
     if (!editor || !ready) return true;
-    const values = actions.getValues(), data = snapshot(editor);
+    const values = actions.getValues(), data = snapshot(editor, values);
     try {
       if (matchesBaseline(values, editor.baseline)) await clear();
       else { stored = await enqueue('PUT', data); refresh(); }

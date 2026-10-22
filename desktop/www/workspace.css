@@ -399,6 +399,19 @@ body { height: 100vh; height: 100dvh; display: flex; flex-direction: column; ove
 .app-shell { flex: 1; height: auto; min-height: 0; grid-template-rows: minmax(0, 1fr); overflow: hidden; }
 .app-shell > .sidebar { min-height: 0; }
 .editor-status { flex: 1; min-width: 0; }
+.editor-heading-row { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.editor-save-state { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border: 1px solid var(--line); border-radius: 20px; color: var(--muted); background: var(--soft); font-size: 11px; font-weight: 500; white-space: nowrap; }
+.editor-save-state::before { content: ''; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+.editor-save-state[data-state="saved"] { color: var(--accent); background: var(--secondary-bg); }
+.editor-save-state[data-state="unsaved"]::before { background: #ba8a30; }
+.editor-save-state[data-state="error"] { color: var(--danger); background: var(--danger-bg); }
+.editor-save-actions { display: flex; align-items: center; flex: none; gap: 8px; }
+.editor-save-actions .primary-button { min-width: 72px; }
+@media (max-width: 600px) {
+  .editor-footer { flex-wrap: wrap; }
+  .editor-footer .editor-status { flex-basis: 100%; }
+  .editor-save-actions { margin-left: auto; }
+}
 #body-size { margin-top: 4px; font-size: 10px; }
 .editor-footer .primary-button { flex-shrink: 0; }
 .search-label:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px var(--hover); }

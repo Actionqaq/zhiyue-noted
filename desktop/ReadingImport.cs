@@ -39,7 +39,7 @@ namespace StudyReviewDesktop
                 if (begin < 0) throw new InvalidDataException("此文件没有知页导入数据。旧版阅读 HTML 或其他软件的 HTML 暂不支持，请使用新版知页重新导出。");
                 if (html.IndexOf(Prefix, begin + Prefix.Length, StringComparison.Ordinal) >= 0) throw new InvalidDataException("文件包含重复的知页数据，无法导入。");
                 int content = begin + Prefix.Length;
-                if (content + 3 > html.Length || (html[content] != '1' && html[content] != '2') || html.Substring(content + 1, 2) != "\">") throw new InvalidDataException("不支持此知页数据版本。");
+                if (content + 3 > html.Length || (html[content] != '1' && html[content] != '2' && html[content] != '3') || html.Substring(content + 1, 2) != "\">") throw new InvalidDataException("不支持此知页数据版本。");
                 int templateVersion = html[content] - '0'; content += 3;
                 int end = html.IndexOf(Closing, content, StringComparison.Ordinal);
                 if (end < 0) throw new InvalidDataException("知页数据不完整。");
@@ -83,7 +83,7 @@ namespace StudyReviewDesktop
         {
             var ids = snapshot.notes.ToDictionary(n=>n.id,n=>n.id);
             var imageIds = snapshot.bodyImageDataUrls.ToDictionary(image => image.Key, image => image.Key, StringComparer.Ordinal);
-            return new Document { format="zhiyue-html", version=snapshot.notes.Any(n=>n.richBody!=null)?2:1, title=snapshot.title,
+            return new Document { format="zhiyue-html", version=snapshot.notes.Select(n=>RichBody.StorageVersion(n.richBody)).DefaultIfEmpty(1).Max(), title=snapshot.title,
                 folders=snapshot.folders.Select(f=>new FileStore.Folder{id=f.id,parentId=f.parentId,name=f.name,description=f.description,position=f.position}).ToList(),
                 notes=snapshot.notes.Select(n=>PayloadNote(n,ids,imageIds)).ToList(),
                 relations=snapshot.relations.Where(r=>ids.ContainsKey(r.sourceId)&&ids.ContainsKey(r.targetId)).Select(r=>new FileStore.Relation{sourceId=r.sourceId,targetId=r.targetId}).ToList(),

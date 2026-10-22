@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -28,13 +29,29 @@ namespace StudyReviewDesktop
             if (id <= 0 || id > 9007199254740991L) throw Invalid("笔记链接编号超出范围。");
             return id;
         }
+        static string ImageWidth(object value)
+        {
+            if (!(value is string width) || !Regex.IsMatch(width, "\\A[0-9]{1,3}(?:\\.[0-9])?%\\z")
+                || !decimal.TryParse(width.TrimEnd('%'), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out decimal number)
+                || number < 5 || number > 100) throw Invalid("图片宽度应为 5% 至 100%，最多保留一位小数。");
+            return number.ToString("0.#", CultureInfo.InvariantCulture) + "%";
+        }
+        static double ImageCoordinate(object value, double maximum)
+        {
+            if (!(value is int || value is long || value is decimal || value is double || value is float)) throw Invalid("图片位置必须是数字。");
+            double number = Convert.ToDouble(value, CultureInfo.InvariantCulture);
+            if (double.IsNaN(number) || double.IsInfinity(number) || number < 0 || number > maximum) throw Invalid("图片位置超出范围。");
+            return number;
+        }
         static Dictionary<string, object> Attributes(object raw, bool image)
         {
             var attrs = new Dictionary<string, object>();
             if (raw == null) return attrs;
             foreach (var entry in Object(raw)) {
                 string key = entry.Key; object value = entry.Value;
-                if (image && key != "width") throw Invalid("图片只支持宽度属性；段落对齐应设置在换行上。");
+                bool imageAttribute = key == "width" || key == "imageLayout" || key == "imageX" || key == "imageY";
+                if (image && !imageAttribute) throw Invalid("图片只支持宽度、布局和位置属性；段落对齐应设置在换行上。");
+                if (!image && imageAttribute) throw Invalid("图片属性不能用于文字。");
                 if (BooleanAttributes.Contains(key)) {
                     if (!(value is bool)) throw Invalid(key + " 必须是布尔值。");
                     if ((bool)value) attrs[key] = true;
@@ -55,11 +72,14 @@ namespace StudyReviewDesktop
                     if (!(value is string align) || !new[] { "center", "right", "justify" }.Contains(align)) throw Invalid("对齐方式不受支持。");
                     attrs[key] = align;
                 } else if (key == "noteLink") attrs[key] = LinkId(value);
-                else if (key == "width" && image) {
-                    if (!(value is string width) || !new[] { "50%", "75%", "100%" }.Contains(width)) throw Invalid("图片宽度不受支持。");
-                    attrs[key] = width;
-                } else throw Invalid("不支持属性 " + key + "。");
+                else if (key == "width") attrs[key] = ImageWidth(value);
+                else if (key == "imageLayout") {
+                    if (!(value is string layout) || !new[] { "inline", "wrap-left", "wrap-right", "overlay" }.Contains(layout)) throw Invalid("图片布局不受支持。");
+                    if (layout != "inline") attrs[key] = layout;
+                } else if (key == "imageX" || key == "imageY") attrs[key] = ImageCoordinate(value, key == "imageX" ? 100 : 100000);
+                else throw Invalid("不支持属性 " + key + "。");
             }
+            if ((attrs.ContainsKey("imageX") || attrs.ContainsKey("imageY")) && (!attrs.TryGetValue("imageLayout", out object placement) || (string)placement != "overlay")) throw Invalid("只有自由摆放图片支持位置属性。");
             return attrs;
         }
         static List<Dictionary<string, object>> Parse(string source)
@@ -97,6 +117,12 @@ namespace StudyReviewDesktop
         }
         static Dictionary<string, object> Attrs(Dictionary<string, object> op) => op.TryGetValue("attributes", out object value) ? Object(value) : new Dictionary<string, object>();
         public static string Normalize(string source) => source == null ? null : Serialize(Parse(source));
+        public static int StorageVersion(string source)
+        {
+            if (source == null) return 1;
+            return Parse(source).Any(op => !(op["insert"] is string) && Attrs(op).Any(entry => entry.Key == "imageLayout" || entry.Key == "imageX" || entry.Key == "imageY"
+                || entry.Key == "width" && !new[] { "50%", "75%", "100%" }.Contains((string)entry.Value))) ? 3 : 2;
+        }
         static string EscapeLabel(string label) => label.Replace("\\", "\\\\").Replace("[", "\\[").Replace("]", "\\]");
         public static string ToAnswer(string source)
         {
@@ -176,6 +202,7 @@ namespace StudyReviewDesktop
         public static string RenderHtml(string source, IDictionary<long, FileStore.Note> notes, IDictionary<string, string> imageDataUrls)
         {
             var html = new StringBuilder(); var line = new StringBuilder(); string openList = null;
+            var imageRatios = new Dictionary<string, double>(StringComparer.Ordinal); var imageBottoms = new List<string>();
             Action<Dictionary<string, object>> flush = attrs => {
                 string list = attrs.TryGetValue("list", out object listValue) ? ((string)listValue == "ordered" ? "ol" : "ul") : null;
                 if (openList != list) { if (openList != null) html.Append("</").Append(openList).Append('>'); if (list != null) html.Append('<').Append(list).Append('>'); openList = list; }
@@ -196,13 +223,32 @@ namespace StudyReviewDesktop
                     for (int i = 0; i < parts.Length; i++) { if (parts[i].Length > 0) line.Append(Inline(parts[i], attrs, notes)); if (i + 1 < parts.Length) flush(attrs); }
                 } else {
                     string id = (string)Object(op["insert"])["image"];
-                    if (imageDataUrls.TryGetValue(id, out string data)) line.Append("<img class=\"body-image\" alt=\"笔记插图\" src=\"").Append(E(data)).Append("\" style=\"width:").Append(attrs.TryGetValue("width", out object width) ? width : "100%").Append("\">");
+                    if (imageDataUrls.TryGetValue(id, out string data)) {
+                        string width = attrs.TryGetValue("width", out object rawWidth) ? (string)rawWidth : "100%";
+                        string layout = attrs.TryGetValue("imageLayout", out object rawLayout) ? (string)rawLayout : "inline";
+                        line.Append("<img class=\"body-image image-layout-").Append(layout).Append("\" alt=\"笔记插图\" src=\"").Append(E(data)).Append("\" style=\"width:").Append(width);
+                        if (layout == "wrap-left" || layout == "wrap-right") line.Append(";--image-wrap-gap:min(14px, ").Append((100 - double.Parse(width.TrimEnd('%'), CultureInfo.InvariantCulture)).ToString("0.#", CultureInfo.InvariantCulture)).Append("%)");
+                        if (layout == "overlay") {
+                            double percent = double.Parse(width.TrimEnd('%'), CultureInfo.InvariantCulture);
+                            double x = attrs.TryGetValue("imageX", out object rawX) ? (double)rawX : 0;
+                            double y = attrs.TryGetValue("imageY", out object rawY) ? (double)rawY : 0;
+                            line.Append(";left:").Append(Math.Min(x, 100 - percent).ToString("0.###", CultureInfo.InvariantCulture)).Append("%;top:").Append(y.ToString("0.###", CultureInfo.InvariantCulture)).Append("px");
+                            if (!imageRatios.TryGetValue(id, out double ratio)) {
+                                using (var stream = new MemoryStream(Convert.FromBase64String(data.Substring(data.IndexOf(',') + 1))))
+                                using (var picture = Image.FromStream(stream, false, true)) ratio = (double)picture.Height / picture.Width;
+                                imageRatios[id] = ratio;
+                            }
+                            imageBottoms.Add("calc(" + y.ToString("0.###", CultureInfo.InvariantCulture) + "px + " + (percent * ratio).ToString("0.######", CultureInfo.InvariantCulture) + "cqw)");
+                        }
+                        line.Append("\">");
+                    }
                     else line.Append("<span class=\"missing\">（图片缺失，本次未能导出）</span>");
                 }
             }
             if (line.Length > 0) flush(new Dictionary<string, object>());
             if (openList != null) html.Append("</").Append(openList).Append('>');
-            return html.ToString();
+            string minimum = imageBottoms.Count == 0 ? "" : " style=\"min-height:max(" + string.Join(",", imageBottoms) + ")\"";
+            return "<div class=\"rich-layout-root\"" + minimum + ">" + html + "</div>";
         }
     }
 }

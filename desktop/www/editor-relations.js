@@ -2,7 +2,7 @@ import { request } from './bridge.js';
 import { matchesSearch } from './search-utils.js';
 
 // Relationships stay staged until the note is saved, just like its cover.
-export function createEditorRelations({ getCards, folderPath }) {
+export function createEditorRelations({ getCards, folderPath, onChange = () => {} }) {
   const root = document.createElement('section');
   root.className = 'editor-relations';
   root.setAttribute('aria-labelledby', 'editor-relations-heading');
@@ -25,7 +25,7 @@ export function createEditorRelations({ getCards, folderPath }) {
     button.addEventListener('click', () => {
       if (!available) return;
       if (removing) selected.delete(card.id); else selected.add(card.id);
-      render(); search.focus({ preventScroll: true });
+      render(); onChange(); search.focus({ preventScroll: true });
     });
     item.dataset.noteId = String(card.id); item.append(text, button); return item;
   }

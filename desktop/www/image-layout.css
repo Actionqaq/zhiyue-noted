@@ -1,0 +1,26 @@
+/* Only documents using image placement acquire a new formatting context. */
+.ql-editor:has(img[data-image-layout]), .rich-body-content {
+  position: relative;
+  display: flow-root;
+}
+.rich-body-content { min-height: var(--floating-image-bottom, 0px); }
+.rich-editor .ql-editor:has(img[data-image-layout="overlay"]) {
+  min-height: max(360px, var(--floating-image-bottom, 0px));
+}
+:is(.ql-editor, .rich-body-content) img[data-image-layout="overlay"] {
+  position: absolute;
+  z-index: 1;
+  margin: 0;
+}
+:is(.ql-editor, .rich-body-content) img:is([data-image-layout="wrap-left"], [data-image-layout="wrap-right"]) {
+  shape-outside: inset(0);
+  shape-margin: 14px;
+  margin-inline: 0;
+}
+:is(.ql-editor, .rich-body-content) img[data-image-layout="wrap-left"] { float: left; margin-right: var(--image-wrap-gap, 0); }
+:is(.ql-editor, .rich-body-content) img[data-image-layout="wrap-right"] { float: right; margin-left: var(--image-wrap-gap, 0); }
+@media (max-width: 780px) {
+  .rich-editor .ql-editor:has(img[data-image-layout="overlay"]) {
+    min-height: max(300px, var(--floating-image-bottom, 0px));
+  }
+}

@@ -18,6 +18,11 @@
   <link rel="stylesheet" href="graph.css">
   <link rel="stylesheet" href="vendor/quill.core.css">
   <link rel="stylesheet" href="rich-editor.css">
+  <link rel="stylesheet" href="editor-format-pickers.css">
+  <link rel="stylesheet" href="editor-outline.css">
+  <link rel="stylesheet" href="editor-selection-tools.css">
+  <link rel="stylesheet" href="image-layout.css">
+  <link rel="stylesheet" href="editor-image-controls.css">
   <link rel="stylesheet" href="panel-sizing.css">
   <link rel="stylesheet" href="dialog-sizing.css">
 </head>
@@ -112,13 +117,13 @@
 
   <dialog id="editor-dialog" class="editor-dialog" aria-labelledby="editor-heading">
     <form id="note-form" class="note-form">
-      <header class="editor-toolbar"><div><span id="editor-heading" class="eyebrow">新建笔记</span><p id="editor-location" class="breadcrumb"></p></div><button id="close-editor" class="icon-button" type="button" aria-label="关闭编辑器">×</button></header>
+      <header class="editor-toolbar"><div><div class="editor-heading-row"><span id="editor-heading" class="eyebrow">新建笔记</span><span id="editor-save-state" class="editor-save-state" data-state="unsaved" role="status" aria-live="polite">未保存</span></div><p id="editor-location" class="breadcrumb"></p></div><button id="close-editor" class="icon-button" type="button" aria-label="关闭编辑器">×</button></header>
       <fieldset id="editor-fields" class="editor-fields"><label class="sr-only" for="title-input">笔记标题</label><textarea id="title-input" class="title-input" rows="1" maxlength="500" placeholder="为这个想法起个名字" required></textarea><div id="body-input" class="body-input" aria-describedby="body-size"></div>
         <details id="editor-more" class="editor-more"><summary>更多设置 <span>分类、封面、相关笔记</span></summary><div class="more-grid">
           <div class="setting-field category-picker"><label for="category-select">分类</label><select id="category-select" aria-describedby="category-hint"></select><label id="new-category-field" class="setting-field" hidden>新分类名称<input id="category-input" maxlength="100" value="未分类" placeholder="例如：Java 基础" autocomplete="off"></label><small id="category-hint">用于筛选笔记，不改变文件夹归属。</small></div>
           <div class="setting-field"><span>封面图 <small>PNG / JPG，不超过 5 MB</small></span><div class="cover-actions"><label class="secondary-button file-button" for="cover-input">选择图片<input id="cover-input" type="file" accept="image/png,image/jpeg"></label><button id="remove-cover" class="quiet-button" type="button">移除封面</button></div></div></div><img id="editor-cover" class="editor-cover" alt="封面预览" hidden></details>
       </fieldset>
-      <footer class="editor-footer"><div class="editor-status"><p id="editor-message" role="status" aria-live="polite">内容保存在这台电脑上。</p><p id="body-size" class="muted">正文容量 0 / 1,024 KiB（1 MiB）</p></div><button id="save-note" class="primary-button" type="submit">保存笔记</button></footer>
+      <footer class="editor-footer"><div class="editor-status"><p id="editor-message" role="status" aria-live="polite">保存后可继续编辑。</p><p id="body-size" class="muted">正文容量 0 / 1,024 KiB（1 MiB）</p></div><div class="editor-save-actions"><button id="finish-edit" class="secondary-button" type="button">保存并返回</button><button id="save-note" class="primary-button" type="submit" title="保存并继续编辑（Ctrl+S）">保存</button></div></footer>
     </form>
   </dialog>
 

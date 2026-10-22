@@ -4,7 +4,10 @@ import test from 'node:test';
 
 const noteLinks = await readFile(new URL('../www/note-links.js', import.meta.url), 'utf8');
 const linksUrl = `data:text/javascript;base64,${Buffer.from(noteLinks).toString('base64')}`;
-const source = (await readFile(new URL('../www/rich-body.js', import.meta.url), 'utf8')).replace('./note-links.js', linksUrl);
+const imageLayout = await readFile(new URL('../www/image-layout.js', import.meta.url), 'utf8');
+const imageLayoutUrl = `data:text/javascript;base64,${Buffer.from(imageLayout).toString('base64')}`;
+const { normalizeImageWidth, normalizeImageAttributes, applyImageLayout } = await import(imageLayoutUrl);
+const source = (await readFile(new URL('../www/rich-body.js', import.meta.url), 'utf8')).replace('./note-links.js', linksUrl).replace('./image-layout.js', imageLayoutUrl);
 const { normalizeRichBody: normalize, richBodyToAnswer: answer, richBodyToText: text, legacyToDelta: legacy } =
   await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 const imageId = 'body-0123456789abcdef0123456789abcdef.png';
@@ -59,6 +62,44 @@ test('local images survive formatting and have a useful plain text placeholder',
   assert.equal(answer(delta), '图片前\n[图片]\n图片后');
   assert.deepEqual(normalize(delta).ops[1], { insert: { image: imageId }, attributes: { width: '75%' } });
   assert.equal(text(delta), '图片前\n[图片]\n图片后');
+});
+
+test('image widths retain arbitrary safe percentages without rounding invalid inputs', () => {
+  for (const [input, output] of [['5%', '5%'], ['37.5%', '37.5%'], ['075.0%', '75%'], ['100%', '100%']]) assert.equal(normalizeImageWidth(input), output);
+  for (const input of ['4.9%', '100.1%', '37.55%', '50px', ' 50%', '50% ', 'calc(50%)', 50, null]) assert.equal(normalizeImageWidth(input), undefined);
+});
+
+test('floating image attributes survive storage with finite bounded coordinates only', () => {
+  const attributes = { width: '37.5%', imageLayout: 'overlay', imageX: 96, imageY: 125.25 };
+  const delta = normalize({ ops: [{ insert: { image: imageId }, attributes }] });
+  assert.deepEqual(delta.ops[0].attributes, attributes);
+  assert.deepEqual(normalize(delta), delta);
+  for (const invalid of [NaN, Infinity, -1, '12', null]) {
+    assert.deepEqual(normalizeImageAttributes({ imageLayout: 'overlay', imageX: invalid, imageY: invalid }), { imageLayout: 'overlay' });
+  }
+  assert.deepEqual(normalizeImageAttributes({ imageLayout: 'overlay', imageX: 100, imageY: 100000 }), { imageLayout: 'overlay', imageX: 100, imageY: 100000 });
+  assert.deepEqual(normalizeImageAttributes({ imageLayout: 'overlay', imageX: 100.1, imageY: 100001 }), { imageLayout: 'overlay' });
+  for (const imageLayout of ['inline', 'wrap-left', 'wrap-right', 'fixed', 'url(javascript:x)']) {
+    const result = normalizeImageAttributes({ width: '50%', imageLayout, imageX: 10, imageY: 20, style: 'position:fixed', height: '200px' });
+    assert.deepEqual(result, ['wrap-left', 'wrap-right'].includes(imageLayout) ? { width: '50%', imageLayout } : { width: '50%' });
+  }
+});
+
+test('rendered overlay coordinates stay inside the text width and stale positioning is removed', () => {
+  const properties = new Map();
+  const image = { dataset: {}, style: { removeProperty: name => properties.delete(name), setProperty: (name, value) => properties.set(name, value), set width(value) { properties.set('width', value); }, set left(value) { properties.set('left', value); }, set top(value) { properties.set('top', value); }, set cssFloat(value) { properties.set('float', value); } } };
+  applyImageLayout(image, { width: '37.5%', imageLayout: 'overlay', imageX: 95, imageY: 80 });
+  assert.equal(properties.get('left'), '62.5%');
+  assert.equal(properties.get('top'), '80px');
+  assert.equal(image.dataset.imageX, '95');
+  applyImageLayout(image, { width: '50%', imageLayout: 'wrap-right', imageX: 80, imageY: 100 });
+  assert.equal(properties.get('float'), 'right');
+  assert.equal(properties.has('left'), false);
+  assert.equal(image.dataset.imageX, undefined);
+  applyImageLayout(image, {});
+  assert.equal(properties.get('width'), '100%');
+  assert.equal(properties.has('float'), false);
+  assert.deepEqual(image.dataset, {});
 });
 
 test('normalization never accepts arbitrary image sources, scripts, or patch operations', () => {

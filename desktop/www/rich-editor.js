@@ -1,7 +1,12 @@
 import { request } from './bridge.js';
 import { BODY_IMAGE_ID, BODY_IMAGE_ORIGIN, legacyToDelta, normalizeRichBody, richBodyToAnswer } from './rich-body.js';
+import { normalizeImageWidth, normalizeImageAttributes, applyImageLayout, observeImageLayout } from './image-layout.js';
+import { createImageManipulation } from './editor-image-controls.js';
+import { createHeadingPicker, createColorPicker } from './editor-format-pickers.js';
+import { createEditorOutline } from './editor-outline.js';
+import { createSelectionTools } from './editor-selection-tools.js';
 
-const allowedWidths = ['50%', '75%', '100%'];
+const imageFormats = ['width', 'imageLayout', 'imageX', 'imageY'];
 const inlineFormats = ['bold', 'italic', 'underline', 'strike', 'code', 'color', 'background', 'size'];
 const blockFormats = ['header', 'list', 'align', 'blockquote'];
 let registered = false;
@@ -40,9 +45,19 @@ function registerFormats(Quill) {
       return node;
     }
     static value(node) { return node.dataset.bodyImage || ''; }
-    static formats(node) { return allowedWidths.includes(node.style.width) ? { width: node.style.width } : {}; }
+    static formats(node) {
+      return normalizeImageAttributes({ width: node.style.width, imageLayout: node.dataset.imageLayout,
+        imageX: node.dataset.imageX === undefined ? undefined : Number(node.dataset.imageX),
+        imageY: node.dataset.imageY === undefined ? undefined : Number(node.dataset.imageY) });
+    }
     format(name, value) {
-      if (name === 'width') this.domNode.style.width = allowedWidths.includes(value) ? value : '';
+      if (imageFormats.includes(name)) {
+        const attributes = BodyImage.formats(this.domNode);
+        if (value === false || value === null || value === undefined) delete attributes[name];
+        else attributes[name] = value;
+        applyImageLayout(this.domNode, attributes);
+        if (!attributes.width) this.domNode.style.removeProperty('width');
+      }
       else if (!['height', 'alt'].includes(name)) super.format(name, value);
     }
   }
@@ -61,13 +76,16 @@ export function createRichEditor({ host, onChange = () => {}, onMessage = () => 
   const Delta = Quill.import('delta');
   let enabled = true, uploading = false, session = 0, changed = false, initializing = false;
   let original = { answer: '', richBody: null }, lastRange = { index: 0, length: 0 }, selectedImage = null;
-  let initialDocument = '';
+  let initialDocument = '', cachedValue = null;
   let pickerRange = null, pickerSession = 0;
+  let imageManipulation, outline, selectionTools;
+  const dialog = host.closest('dialog'), fields = host.closest('#editor-fields');
   const toolbar = document.createElement('div'); toolbar.className = 'rich-toolbar';
   toolbar.setAttribute('role', 'group'); toolbar.setAttribute('aria-label', '正文格式');
-  const firstRow = document.createElement('div'); firstRow.className = 'rich-toolbar-row';
-  const secondRow = document.createElement('div'); secondRow.className = 'rich-toolbar-row';
-  toolbar.append(firstRow, secondRow); host.before(toolbar); host.classList.add('rich-editor');
+  const mainRow = document.createElement('div'); mainRow.className = 'rich-toolbar-row rich-toolbar-main';
+  const moreFormats = document.createElement('div'); moreFormats.id = 'rich-more-formats'; moreFormats.className = 'rich-toolbar-row rich-more-formats'; moreFormats.hidden = true;
+  moreFormats.setAttribute('role', 'group'); moreFormats.setAttribute('aria-label', '更多正文格式');
+  toolbar.append(mainRow, moreFormats); host.before(toolbar); host.classList.add('rich-editor');
   const imageBar = document.createElement('div'); imageBar.className = 'rich-image-tools'; imageBar.hidden = true;
   imageBar.setAttribute('role', 'group'); imageBar.setAttribute('aria-label', '图片设置');
   const imageLabel = document.createElement('span'); imageLabel.textContent = '图片'; imageBar.append(imageLabel);
@@ -83,6 +101,7 @@ export function createRichEditor({ host, onChange = () => {}, onMessage = () => 
   quill.root.setAttribute('aria-label', '笔记正文');
   quill.root.setAttribute('aria-multiline', 'true'); quill.root.setAttribute('role', 'textbox');
   quill.root.setAttribute('spellcheck', 'false');
+  const imageLayout = observeImageLayout(quill.root);
   const buttons = new Map();
   function canEdit() { return enabled && !uploading && !isBusy(); }
   function captureSelection() {
@@ -114,68 +133,131 @@ export function createRichEditor({ host, onChange = () => {}, onMessage = () => 
     control.addEventListener('pointerdown', () => { lastRange = captureSelection(); });
     control.addEventListener('change', () => { if (canEdit()) action(control.value); }); parent.append(control); return control;
   }
-  const heading = select(firstRow, '段落样式', [['', '正文'], ['1', '标题一'], ['2', '标题二'], ['3', '标题三']], value => apply('header', value ? Number(value) : false));
-  const size = select(firstRow, '字号', [['', '默认字号'], ['14px', '14'], ['16px', '16'], ['20px', '20'], ['24px', '24'], ['32px', '32']], value => apply('size', value || false));
+  const heading = createHeadingPicker({ parent: mainRow, canEdit, onCapture: () => { lastRange = captureSelection(); }, onChange: value => apply('header', value ? Number(value) : false) });
+  const size = select(moreFormats, '字号', [['', '默认字号'], ['14px', '14'], ['16px', '16'], ['20px', '20'], ['24px', '24'], ['32px', '32']], value => apply('size', value || false));
   for (const [name, label, text] of [['bold', '加粗（Ctrl+B）', 'B'], ['italic', '斜体（Ctrl+I）', 'I'], ['underline', '下划线（Ctrl+U）', 'U'], ['strike', '删除线', 'S'], ['code', '行内代码', '</>']]) {
-    button(firstRow, label, text, () => apply(name, !quill.getFormat(lastRange)[name]), name);
+    button(['strike', 'code'].includes(name) ? moreFormats : mainRow, label, text, () => apply(name, !quill.getFormat(lastRange)[name]), name);
   }
   function colorPicker(name, label, text, initial) {
-    const wrapper = document.createElement('label'); wrapper.className = 'rich-color'; wrapper.title = label;
-    const caption = document.createElement('span'); caption.textContent = text;
-    const input = document.createElement('input'); input.type = 'color'; input.value = initial; input.setAttribute('aria-label', label);
-    input.addEventListener('pointerdown', () => { lastRange = captureSelection(); });
-    input.addEventListener('input', () => apply(name, input.value)); wrapper.append(caption, input); firstRow.append(wrapper); return input;
+    return createColorPicker({ parent: moreFormats, label, text, initial, background: name === 'background', canEdit,
+      onCapture: () => { lastRange = captureSelection(); }, onChange: value => apply(name, value) });
   }
   const textColor = colorPicker('color', '文字颜色', '字', '#2d674a');
   const background = colorPicker('background', '文字底色', '底', '#f5df97');
-  for (const [value, label, text] of [['bullet', '无序列表', '• 列表'], ['ordered', '有序列表', '1. 列表']]) button(secondRow, label, text, () => apply('list', quill.getFormat(lastRange).list === value ? false : value), `list-${value}`);
-  const align = select(secondRow, '段落对齐', [['', '左对齐'], ['center', '居中'], ['right', '右对齐'], ['justify', '两端对齐']], value => apply('align', value || false));
-  button(secondRow, '引用段落', '引用', () => apply('blockquote', !quill.getFormat(lastRange).blockquote), 'blockquote');
-  button(secondRow, '清除文字格式（保留图片与笔记链接）', '清格式', () => {
+  for (const [value, label, text] of [['bullet', '无序列表', '• 列表'], ['ordered', '有序列表', '1. 列表']]) button(value === 'bullet' ? mainRow : moreFormats, label, text, () => apply('list', quill.getFormat(lastRange).list === value ? false : value), `list-${value}`);
+  const align = select(moreFormats, '段落对齐', [['', '左对齐'], ['center', '居中'], ['right', '右对齐'], ['justify', '两端对齐']], value => apply('align', value || false));
+  button(moreFormats, '引用段落', '引用', () => apply('blockquote', !quill.getFormat(lastRange).blockquote), 'blockquote');
+  button(moreFormats, '清除文字格式（保留图片与笔记链接）', '清格式', () => {
     restoreSelection();
     quill.history.cutoff();
     for (const name of inlineFormats) quill.format(name, false, 'user');
     for (const name of blockFormats) quill.formatLine(lastRange.index, lastRange.length, name, false, 'user');
     quill.history.cutoff(); syncToolbar();
   });
-  button(secondRow, '撤销（Ctrl+Z）', '↶', () => { quill.history.undo(); quill.focus(); }, 'undo');
-  button(secondRow, '重做（Ctrl+Shift+Z）', '↷', () => { quill.history.redo(); quill.focus(); }, 'redo');
-  const imageButton = button(secondRow, '插入图片，也可以在正文按 Ctrl+V 粘贴', '＋ 图片', () => { pickerRange = captureSelection(); pickerSession = session; picker.click(); });
+  button(mainRow, '撤销（Ctrl+Z）', '↶', () => { quill.history.undo(); quill.focus(); }, 'undo');
+  button(mainRow, '重做（Ctrl+Shift+Z）', '↷', () => { quill.history.redo(); quill.focus(); }, 'redo');
+  const imageButton = button(mainRow, '插入图片，也可以在正文按 Ctrl+V 粘贴', '＋ 图片', () => { pickerRange = captureSelection(); pickerSession = session; picker.click(); });
   imageButton.classList.add('rich-insert-image');
+  const moreToggle = button(mainRow, '展开更多正文格式', '更多格式', () => setMoreFormats(moreFormats.hidden));
+  moreToggle.id = 'rich-more-format-toggle'; moreToggle.classList.add('rich-more-toggle');
+  moreToggle.setAttribute('aria-controls', moreFormats.id); moreToggle.setAttribute('aria-expanded', 'false');
+  function setMoreFormats(expanded, returnFocus = true) {
+    const open = Boolean(expanded);
+    if (!open && returnFocus && moreFormats.contains(document.activeElement)) moreToggle.focus({ preventScroll: true });
+    moreFormats.hidden = !open;
+    moreToggle.setAttribute('aria-expanded', String(open));
+    moreToggle.textContent = open ? '收起格式' : '更多格式';
+    moreToggle.title = open ? '收起更多正文格式（Esc）' : '展开更多正文格式';
+    moreToggle.setAttribute('aria-label', moreToggle.title);
+  }
+  moreFormats.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.isComposing) return;
+    event.preventDefault(); event.stopPropagation(); setMoreFormats(false);
+  });
   function imageIndex() {
     const blot = selectedImage?.isConnected ? Quill.find(selectedImage) : null;
     return blot ? quill.getIndex(blot) : null;
   }
-  const imageSize = select(imageBar, '图片大小', allowedWidths.map(value => [value, value === '100%' ? '全宽' : value]), value => {
+  function commitImage(image, attributes) {
+    if (!canEdit() || !image?.isConnected) return;
+    const moveFocus = document.activeElement?.closest('.editor-image-move');
+    selectedImage = image;
     const index = imageIndex(); if (index === null) return;
-    quill.formatText(index, 1, 'width', value, 'user'); restoreSelection({ index, length: 1 }); syncToolbar();
+    quill.history.cutoff(); quill.formatText(index, 1, attributes, 'user'); quill.history.cutoff();
+    restoreSelection({ index, length: 1 }); imageLayout.refresh(); syncToolbar();
+    moveFocus?.focus({ preventScroll: true });
+  }
+  const widthLabel = document.createElement('label'); widthLabel.className = 'rich-image-width';
+  widthLabel.append('宽度 ');
+  const imageSize = document.createElement('input'); imageSize.type = 'number'; imageSize.min = '5'; imageSize.max = '100'; imageSize.step = '.1';
+  imageSize.setAttribute('aria-label', '图片宽度百分比'); imageSize.title = '正文宽度的 5%–100%，也可以直接拖动图片四角';
+  widthLabel.append(imageSize, '%'); imageBar.append(widthLabel);
+  function resizeImage() {
+    const width = normalizeImageWidth(`${imageSize.value}%`);
+    if (!width) { imageSize.reportValidity(); return; }
+    const attributes = { width };
+    if (selectedImage?.dataset.imageLayout === 'overlay') attributes.imageX = Math.min(Number(selectedImage.dataset.imageX || 0), 100 - Number(width.slice(0, -1)));
+    commitImage(selectedImage, attributes);
+  }
+  imageSize.addEventListener('change', resizeImage);
+  imageSize.addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); resizeImage(); } });
+  const imageMode = select(imageBar, '图片排版方式', [['inline', '嵌入正文'], ['wrap-left', '靠左环绕'], ['wrap-right', '靠右环绕'], ['overlay', '自由摆放']], value => {
+    if (!selectedImage) return;
+    const attributes = { imageLayout: value === 'inline' ? null : value, imageX: null, imageY: null };
+    if (value === 'overlay') {
+      const body = quill.root.getBoundingClientRect(), rect = selectedImage.getBoundingClientRect();
+      const width = Number((selectedImage.style.width || '100%').slice(0, -1));
+      attributes.imageX = Math.round(Math.max(0, Math.min(100 - width, (rect.left - body.left) / body.width * 100)) * 10) / 10;
+      attributes.imageY = Math.round(Math.max(0, Math.min(100000, rect.top - body.top)) * 10) / 10;
+    }
+    commitImage(selectedImage, attributes);
   });
   for (const [value, label] of [['', '靠左'], ['center', '居中'], ['right', '靠右']]) button(imageBar, `图片${label}`, label, () => {
     const index = imageIndex(); if (index === null) return;
-    quill.formatLine(index, 1, 'align', value || false, 'user'); restoreSelection({ index, length: 1 }); syncToolbar();
+    if (selectedImage.dataset.imageLayout === 'overlay') {
+      const space = 100 - Number((selectedImage.style.width || '100%').slice(0, -1));
+      commitImage(selectedImage, { imageX: value === 'right' ? space : value === 'center' ? space / 2 : 0 });
+    } else if (selectedImage.dataset.imageLayout && value !== 'center') {
+      commitImage(selectedImage, { imageLayout: value === 'right' ? 'wrap-right' : 'wrap-left', imageX: null, imageY: null });
+    } else {
+      quill.history.cutoff();
+      if (selectedImage.dataset.imageLayout) quill.formatText(index, 1, { imageLayout: null, imageX: null, imageY: null }, 'user');
+      quill.formatLine(index, 1, 'align', value || false, 'user'); quill.history.cutoff();
+      restoreSelection({ index, length: 1 }); syncToolbar();
+    }
   });
   button(imageBar, '移除选中的图片', '移除图片', () => {
     const index = imageIndex(); if (index === null) return;
     quill.deleteText(index, 1, 'user'); selectedImage = null; restoreSelection({ index, length: 0 }); syncToolbar();
   });
+  const imageHelp = document.createElement('small'); imageHelp.className = 'rich-image-help'; imageBar.append(imageHelp);
   function syncToolbar() {
     const range = captureSelection(), formats = quill.getFormat(range);
-    heading.value = String(formats.header || ''); size.value = typeof formats.size === 'string' ? formats.size : '';
+    heading.setValue(formats.header || ''); size.value = typeof formats.size === 'string' ? formats.size : '';
     align.value = typeof formats.align === 'string' ? formats.align : '';
-    if (typeof formats.color === 'string' && /^#[a-f0-9]{6}$/i.test(formats.color)) textColor.value = formats.color;
-    if (typeof formats.background === 'string' && /^#[a-f0-9]{6}$/i.test(formats.background)) background.value = formats.background;
+    textColor.setValue(formats.color); background.setValue(formats.background);
     for (const [name, control] of buttons) {
       const pressed = name.startsWith('list-') ? formats.list === name.slice(5) : Boolean(formats[name]);
       control.setAttribute('aria-pressed', String(pressed));
     }
     const index = imageIndex();
     imageBar.hidden = index === null;
-    if (index !== null) imageSize.value = selectedImage.style.width || '100%';
+    if (index !== null) {
+      if (document.activeElement !== imageSize) imageSize.value = (selectedImage.style.width || '100%').slice(0, -1);
+      imageMode.value = selectedImage.dataset.imageLayout || 'inline';
+      imageHelp.textContent = imageMode.value === 'overlay'
+        ? '拖动图片自由摆放，四角等比缩放；位置固定于正文，可覆盖文字。Esc 取消拖动。'
+        : '拖动四角等比缩放；选择“自由摆放”可拖动图片位置，左右环绕可让文字排在图片旁。';
+    }
+    imageManipulation?.select(index === null ? null : selectedImage);
+    selectionTools?.refresh();
     for (const control of toolbar.querySelectorAll('button,input,select')) control.disabled = !canEdit();
     buttons.get('undo').disabled ||= !quill.history.stack.undo.length;
     buttons.get('redo').disabled ||= !quill.history.stack.redo.length;
   }
   function updateEnabled() {
+    if (!canEdit()) { imageManipulation?.clear(); selectionTools?.reset(); }
+    outline?.refresh();
     quill.enable(enabled && !uploading);
     host.classList.toggle('is-uploading', uploading); host.setAttribute('aria-busy', String(uploading)); syncToolbar();
   }
@@ -220,7 +302,8 @@ export function createRichEditor({ host, onChange = () => {}, onMessage = () => 
   });
   quill.clipboard.addMatcher('IMG', node => {
     const id = node.dataset.bodyImage || (node.getAttribute('src')?.startsWith(BODY_IMAGE_ORIGIN) ? node.getAttribute('src').slice(BODY_IMAGE_ORIGIN.length) : '');
-    return BODY_IMAGE_ID.test(id) ? new Delta().insert({ image: id }, { width: allowedWidths.includes(node.style.width) ? node.style.width : '75%' }) : new Delta();
+    const attributes = BodyImage.formats(node);
+    return BODY_IMAGE_ID.test(id) ? new Delta().insert({ image: id }, { ...attributes, width: attributes.width || '75%' }) : new Delta();
   });
   quill.root.addEventListener('paste', event => {
     if (!canEdit()) { event.preventDefault(); event.stopImmediatePropagation(); return; }
@@ -264,23 +347,42 @@ export function createRichEditor({ host, onChange = () => {}, onMessage = () => 
   });
   quill.on('text-change', () => {
     if (initializing) return;
-    changed = true; syncToolbar(); onChange();
+    changed = true; cachedValue = null; imageLayout.refresh(); outline?.refresh(); syncToolbar(); onChange();
   });
+  imageManipulation = createImageManipulation({ root: quill.root, dialog, fields, canEdit,
+    onSelect(image) { selectedImage = image; const index = imageIndex(); if (index !== null) restoreSelection({ index, length: 1 }); syncToolbar(); },
+    onCommit: commitImage });
+  outline = createEditorOutline({ quill, dialog, fields, toolbar: mainRow, canEdit });
+  selectionTools = createSelectionTools({ quill, dialog, fields, canEdit,
+    onFormat(name, value, range) {
+      if (!canEdit()) return;
+      restoreSelection(range); quill.history.cutoff(); quill.formatText(range.index, range.length, name, value, 'user'); quill.history.cutoff();
+      restoreSelection(range); syncToolbar();
+    },
+    onLink(range) { if (canEdit()) { restoreSelection(range); document.getElementById('insert-note-link')?.click(); } } });
   return {
-    toolbar: secondRow,
+    toolbar: mainRow,
+    getViewState() { return { expanded: !moreFormats.hidden, outline: outline.getViewState() }; },
+    restoreViewState(view) { setMoreFormats(Boolean(view?.expanded), false); outline.restoreViewState(view?.outline); },
     setValue(value = {}) {
-      session++; uploading = false; initializing = true; selectedImage = null;
+      heading.reset(); textColor.reset(); background.reset();
+      selectionTools.reset(); outline.reset();
+      imageManipulation.clear(); session++; uploading = false; initializing = true; selectedImage = null; cachedValue = null;
+      setMoreFormats(false, false);
       original = { answer: String(value.answer ?? ''), richBody: value.richBody || null };
       const rich = normalizeRichBody(original.richBody);
       quill.setContents(rich || legacyToDelta(original.answer), 'silent'); quill.history.clear();
       initialDocument = JSON.stringify(normalizeRichBody(quill.getContents(), { enforceLimits: false }));
-      lastRange = { index: 0, length: 0 }; changed = false; initializing = false; updateEnabled();
+      lastRange = { index: 0, length: 0 }; changed = false; initializing = false; imageLayout.refresh(); updateEnabled();
     },
     getValue() {
       if (!changed) return { ...original };
-      const rich = normalizeRichBody(quill.getContents(), { enforceLimits: false });
-      const richBody = JSON.stringify(rich);
-      return richBody === initialDocument ? { ...original } : { answer: richBodyToAnswer(rich), richBody };
+      if (!cachedValue) {
+        const rich = normalizeRichBody(quill.getContents(), { enforceLimits: false });
+        const richBody = JSON.stringify(rich);
+        cachedValue = richBody === initialDocument ? original : { answer: richBodyToAnswer(rich), richBody };
+      }
+      return { ...cachedValue };
     },
     setEnabled(value) { enabled = Boolean(value); updateEnabled(); },
     captureSelection, restoreSelection,
