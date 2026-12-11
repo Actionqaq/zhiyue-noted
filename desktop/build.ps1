@@ -21,6 +21,10 @@ if (-not $SkipTests) {
     if ($LASTEXITCODE -ne 0) { throw '富文本正文检查构建失败。' }
     & (Join-Path $desktopRoot 'tests\bin\Release\net48\RichBodyTests.exe')
     if ($LASTEXITCODE -ne 0) { throw '富文本正文检查未通过。' }
+    dotnet build (Join-Path $desktopRoot 'tests\UpdateCheckTests.csproj') -c Release --nologo
+    if ($LASTEXITCODE -ne 0) { throw '更新检查测试构建失败。' }
+    & (Join-Path $desktopRoot 'tests\bin\Release\net48\UpdateCheckTests.exe')
+    if ($LASTEXITCODE -ne 0) { throw '更新检查测试未通过。' }
 }
 dotnet build (Join-Path $desktopRoot 'StudyReview.Desktop.csproj') -c Release --nologo
 if ($LASTEXITCODE -ne 0) { throw '桌面应用构建失败。' }
@@ -44,9 +48,10 @@ $notice = @'
 完整解压 ZIP，双击 StudyReview.exe，保留同目录文件及 www 文件夹。
 支持 Windows 10 或更新版本的 x64 系统。
 便携 ZIP 需预装 .NET Framework 4.8 和 WebView2 Runtime；ZIP 不自动安装依赖。
-也可使用同版本 Zhiyue-Setup-Windows-x64-v{VERSION}.exe 安装版，安装时会逐项检查依赖。
+也可使用同版本 Zhiyue-Setup-Windows-x64.exe 安装版，安装时会逐项检查依赖。
 只对缺少或版本不足的依赖，征得同意后从微软官网下载、验证签名并安装，需联网；.NET 可能需要管理员许可或重启。
 安装包不会自动重启；若提示需要重启，请重启电脑后重新运行安装包。
+在“帮助 → 检查更新”查看是否有新版本，可前往知页官方发布页下载：https://github.com/Actionqaq/zhiyue-noted/releases/latest
 更新前请退出知页。安装器显示现有版本和目标版本，确认后更新或重装；遇到更高版本会停止。无法识别旧程序时可另选空目录，独立保存的本地笔记会继续沿用。
 安装版完成后从开始菜单打开知页；便携版继续直接打开 StudyReview.exe。
 安装版目录中的 zhiyue-install.ini 是卸载身份标记，请保留；遇到路径链接、文件占用或权限问题时会停止操作。
@@ -76,7 +81,7 @@ $notice = @'
 WebView2：https://developer.microsoft.com/microsoft-edge/webview2/consumer/
 '@
 Set-Content -LiteralPath (Join-Path $releaseRoot '使用说明.txt') -Value ($notice.Replace('{VERSION}', $version)) -Encoding UTF8
-$zip = $releaseRoot + '.zip'
+$zip = Join-Path $buildRoot 'Zhiyue-Portable-Windows-x64.zip'
 Compress-Archive -LiteralPath $releaseRoot -DestinationPath $zip
 $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
 [IO.File]::WriteAllText(($zip + '.sha256'), ($hash + '  ' + (Split-Path $zip -Leaf) + "`r`n"), [Text.UTF8Encoding]::new($false))

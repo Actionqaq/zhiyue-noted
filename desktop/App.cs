@@ -67,6 +67,7 @@ namespace StudyReviewDesktop
         private bool mayClose;
         private bool checkingClose;
         private bool darkTheme;
+        private UpdateDialog updateDialog;
         private bool exportingReading;
         private bool backingUp;
         private bool previewingImport;
@@ -102,6 +103,15 @@ namespace StudyReviewDesktop
             file.DropDownItems.Add(new ToolStripSeparator());
             file.DropDownItems.Add("退出", null, (sender, e) => Close());
             menu.Items.Add(file);
+            var help = new ToolStripMenuItem("帮助");
+            help.DropDownItems.Add("检查更新…", null, (sender, e) =>
+            {
+                if (checkingClose || mayClose) return;
+                if (updateDialog != null && !updateDialog.IsDisposed) { updateDialog.Activate(); return; }
+                updateDialog = new UpdateDialog(darkTheme);
+                updateDialog.Show(this);
+            });
+            menu.Items.Add(help);
             Controls.Add(menu);
             MainMenuStrip = menu;
             ApplyTheme(darkTheme);
@@ -310,6 +320,7 @@ namespace StudyReviewDesktop
         {
             if (IsDisposed || Disposing || view.IsDisposed) return;
             darkTheme = dark;
+            if (updateDialog != null && !updateDialog.IsDisposed) updateDialog.ApplyTheme(dark);
             bool system = SystemInformation.HighContrast;
             BackColor = system ? SystemColors.Window : WindowFrame.Surface(dark);
             view.DefaultBackgroundColor = BackColor;

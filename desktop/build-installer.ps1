@@ -83,7 +83,7 @@ $utf8 = [Text.UTF8Encoding]::new($true)
 [IO.File]::WriteAllLines($removeFile, $remove, $utf8)
 [IO.File]::WriteAllLines($validateInstallFile, $validateInstall, $utf8)
 [IO.File]::WriteAllLines($validateRemoveFile, $validateRemove, $utf8)
-$output = Join-Path $buildRoot ('Zhiyue-Setup-Windows-x64-v' + $version + '.exe')
+$output = Join-Path $buildRoot 'Zhiyue-Setup-Windows-x64.exe'
 & $MakeNsis /V3 "/DPAYLOAD=$releaseRoot" "/DPAYLOAD_INCLUDE=$installFile" "/DREMOVE_INCLUDE=$removeFile" "/DVALIDATE_INSTALL_INCLUDE=$validateInstallFile" "/DVALIDATE_REMOVE_INCLUDE=$validateRemoveFile" "/DOUTPUT=$output" "/DVERSION=$version" (Join-Path $desktopRoot 'installer\zhiyue.nsi')
 if ($LASTEXITCODE -ne 0) { throw 'NSIS build failed.' }
 $hash = (Get-FileHash -LiteralPath $output -Algorithm SHA256).Hash.ToLowerInvariant()

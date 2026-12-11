@@ -2,20 +2,24 @@
 
 Windows 本地笔记软件：用文件夹整理笔记，用关系图连接知识。支持搜索、封面、深浅主题和独立复习模式，数据离线保存在本机。
 
-**[下载知页 Windows 安装版 · v0.1.2](https://github.com/Actionqaq/zhiyue-noted/releases/download/v0.1.2/Zhiyue-Setup-Windows-x64-v0.1.2.exe)**　[便携 ZIP](https://github.com/Actionqaq/zhiyue-noted/releases/download/v0.1.2/Zhiyue-Portable-Windows-x64-v0.1.2.zip)　[版本说明与校验文件](https://github.com/Actionqaq/zhiyue-noted/releases/tag/v0.1.2)
+**[下载知页 · Windows 发行页](https://github.com/Actionqaq/zhiyue-noted/releases)**　[直接下载 v0.1.2 预览版安装包](https://github.com/Actionqaq/zhiyue-noted/releases/download/v0.1.2/Zhiyue-Setup-Windows-x64-v0.1.2.exe)
 
-支持 Windows 10/11 x64。先登录有本仓库访问权限的 GitHub 账号，点击上面的安装版；也可以从仓库首页右侧进入 **Releases → v0.1.2 → Assets**，选择 `Zhiyue-Setup-Windows-x64-v0.1.2.exe`。双击下载的文件，安装完成后从开始菜单打开「知页」。日常使用可以离线。
+支持 Windows 10/11 x64。进入发行页，打开要安装的版本，在 **Assets** 中点击名称以 `Zhiyue-Setup` 开头的 `.exe`。下载后双击安装，从开始菜单打开「知页」。首次正式版发布前，可直接使用上面的预览版。仓库为私有时，下载需要先登录有访问权限的 GitHub 账号。
+
+首个正式版发布并设为 **Latest** 后，可收藏这两个固定入口：**[最新正式版安装包](https://github.com/Actionqaq/zhiyue-noted/releases/latest/download/Zhiyue-Setup-Windows-x64.exe)** · [最新正式版便携 ZIP](https://github.com/Actionqaq/zhiyue-noted/releases/latest/download/Zhiyue-Portable-Windows-x64.zip)。以后地址保持相同；预发布版始终可在发行页单独选择。
 
 ## 安装与更新
 
 首次使用推荐安装版，它会检查本机运行环境。使用便携版时请完整解压下载的 ZIP。GitHub 的 **Code → Download ZIP** 提供的是项目源码。
 
-- **安装版**：运行 `Zhiyue-Setup-Windows-x64-*.exe`。安装包逐项检查 [.NET Framework 4.8](https://dotnet.microsoft.com/en-us/download/dotnet-framework/net48)（或更高版本）与 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/consumer/)（114 或更高版本），**已有且满足要求的依赖不下载、不重复安装**；缺少或版本不足时，征得同意后从微软官网下载并验证签名。首次补装需联网，.NET 安装可能要求管理员许可或重启；不会自动重启，提示重启后请重启并重新运行安装包。安装完成可从开始菜单打开知页。
+- **安装版**：运行 `Zhiyue-Setup-Windows-x64.exe`（旧版文件名含版本号或日期）。安装包逐项检查 [.NET Framework 4.8](https://dotnet.microsoft.com/en-us/download/dotnet-framework/net48)（或更高版本）与 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/consumer/)（114 或更高版本），**已有且满足要求的依赖不下载、不重复安装**；缺少或版本不足时，征得同意后从微软官网下载并验证签名。首次补装需联网，.NET 安装可能要求管理员许可或重启；不会自动重启，提示重启后请重启并重新运行安装包。安装完成可从开始菜单打开知页。
 - **便携版**：完整解压便携 ZIP，双击 `StudyReview.exe`，保留同目录 DLL、配置与 `www/`。便携版需先具备上述运行环境。
 
 安装版默认放在当前用户的 `%LOCALAPPDATA%\Programs\Zhiyue`。发现目标位置已有知页时，先询问是否更新，默认“不更新”；请先退出正在运行的知页。更新与卸载保留独立数据目录中的笔记、图片和草稿，不卸载共享运行环境。安装版和便携版默认读取同一数据目录，切换版本前仍建议备份。
 
 从 v0.1.2 安装包起，确认窗口会显示识别到的旧版本和即将安装的版本。同版本可重新安装。遇到更高版本时请换用相同或更新的安装包；遇到无法识别的本地试验版时，请改选空文件夹，安装后仍会使用原来的默认笔记目录。
+
+从 v0.1.3 起，选择 **帮助 → 检查更新**，即可查看当前版本和 GitHub 上最新的正式版。只有手动检查时才会联系 GitHub。仓库私有或尚无正式版时，可打开官方发行页查看预发布版；断网时仍可照常写笔记。需要更新时，先从发行页下载安装包，保存正在编辑的笔记，再退出知页运行安装包。
 
 安装器不修改系统环境变量、默认程序或防火墙规则。缺少依赖时，经同意执行的微软安装器会安装或升级相应共享运行环境，不能将此理解为“系统零改动”。安装与卸载不能同时运行；遇到路径链接、文件占用或权限问题会停止，卸载也会核对安装标记与实际路径，避免在错误位置删除文件。请保留程序目录中的 `zhiyue-install.ini`。
 
@@ -69,6 +73,16 @@ Windows 本地笔记软件：用文件夹整理笔记，用关系图连接知识
 
 技术栈：C#、.NET Framework 4.8、WinForms、WebView2；本地 JSON 与附件存储。页面通过消息桥接调用 C#，程序不监听 HTTP 端口。
 
+### 发布 Windows 更新
+
+1. 在 `desktop/StudyReview.Desktop.csproj` 更新 `<Version>` 并提交。为要发布的提交打上同版本的附注标签，将面向用户的更新说明写入标签正文。例如，项目版本为 `0.1.4` 时使用 `git tag -a v0.1.4 -m "本版更新说明"`。
+2. 推送提交和标签，如 `git push --atomic origin main v0.1.4`。GitHub Actions 会核对版本、运行测试，在 Windows 上生成安装包、便携包和两份 SHA-256 文件，并创建含附件的 **Draft**。在仓库的 **Actions** 标签页可查看进度和失败的步骤。
+3. 等待 Actions 成功后，打开 **Releases** 中的草稿，核对更新说明与四个附件，再点击 **Publish release**。正式推出时取消 **Pre-release** 并设为 **Latest**；试用版勾选 **Pre-release**。应用内检查跟随最新正式版。
+
+上传中断后可重跑同一次 Actions，补齐缺少的附件。如果 GitHub 返回 502 并留下零字节、状态为 `starter` 的附件，请先核对草稿和文件名，只移除该占位附件，再重跑。已上传的完整附件会保留。
+
+### 本地构建
+
 ```text
 desktop/
 ├── App.cs / AppDialog.cs     窗口、消息桥接、备份和对话框
@@ -92,10 +106,10 @@ desktop/
 生成安装版还需 [NSIS 3 Unicode 编译器](https://nsis.sourceforge.io/Download)，可解压官方 ZIP 使用，无须安装到系统。将下面路径替换为本次生成的发布目录与 `makensis.exe`：
 
 ```powershell
-.\desktop\build-installer.ps1 -ReleaseDirectory '.\desktop\dist\<本次构建目录>\Zhiyue-Portable-Windows-x64-v0.1.2' -MakeNsis 'D:\Tools\NSIS\makensis.exe'
+.\desktop\build-installer.ps1 -ReleaseDirectory '.\desktop\dist\<本次构建目录>\Zhiyue-Portable-Windows-x64-v<版本号>' -MakeNsis 'D:\Tools\NSIS\makensis.exe'
 ```
 
-安装包 `Zhiyue-Setup-Windows-x64-v0.1.2.exe`、便携 ZIP 和各自的 SHA256 文件放在同一次构建的目录下。只打包程序文件，不包含默认数据目录。依赖决策检查：`powershell.exe -NoProfile -ExecutionPolicy Bypass -File desktop/tests/InstallerTests.ps1`；这些检查通过模拟状态和安装结果验证，不会安装或卸载本机依赖。
+安装包 `Zhiyue-Setup-Windows-x64.exe`、便携包 `Zhiyue-Portable-Windows-x64.zip` 和各自的 SHA256 文件放在同一次构建的目录下。只打包程序文件，不包含默认数据目录。依赖决策检查：`powershell.exe -NoProfile -ExecutionPolicy Bypass -File desktop/tests/InstallerTests.ps1`；这些检查通过模拟状态和安装结果验证，不会安装或卸载本机依赖。
 
 原生安装检查可运行 `desktop/tests/InstallerNativeTests.ps1 -MakeNsis <编译器路径>`；文件安装与卸载检查可运行 `desktop/tests/InstallerPayloadTests.ps1 -MakeNsis <编译器路径> -ReleaseDirectory <发布目录>`。后者需先构建安装包、且本机依赖已齐全；检查只在 `output/` 使用隔离数据，不注册真实卸载项、不创建开始菜单快捷方式。
 

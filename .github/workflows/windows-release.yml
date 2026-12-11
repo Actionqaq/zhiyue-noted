@@ -1,0 +1,73 @@
+name: Draft Windows release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  draft:
+    if: ${{ !github.event.deleted }}
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check tag and desktop version
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          if ($tag -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') { throw "Invalid version tag $tag" }
+          [xml]$project = Get-Content -LiteralPath desktop/StudyReview.Desktop.csproj -Raw
+          if ($tag -cne "v$($project.Project.PropertyGroup.Version)") { throw "Project version differs from $tag" }
+          $tagCommit = git rev-parse "refs/tags/$tag^{commit}"
+          if ($LASTEXITCODE -ne 0 -or $tagCommit -ne (git rev-parse HEAD)) { throw "Checkout differs from $tag" }
+
+      - name: Run JavaScript tests
+        run: |
+          $tests = @(Get-ChildItem -Path desktop/tests/*.test.mjs -File)
+          if (!$tests.Count) { throw 'No JavaScript tests found.' }
+          node --test $tests.FullName
+
+      - name: Run .NET tests and build portable ZIP
+        run: ./desktop/build.ps1
+
+      - name: Build NSIS installer
+        run: |
+          $builds = @(Get-ChildItem -LiteralPath desktop/dist -Directory)
+          if ($builds.Count -ne 1) { throw 'Expected one fresh build directory.' }
+          $portable = Join-Path $builds[0].FullName "Zhiyue-Portable-Windows-x64-$env:GITHUB_REF_NAME"
+          $compiler = (Get-Command makensis.exe -CommandType Application -ErrorAction Stop).Source
+          ./desktop/build-installer.ps1 -ReleaseDirectory $portable -MakeNsis $compiler
+          "DIST_DIR=$($builds[0].FullName)" >> $env:GITHUB_ENV
+          "PORTABLE_DIR=$portable" >> $env:GITHUB_ENV
+          "MAKENSIS=$compiler" >> $env:GITHUB_ENV
+
+      - name: Run installer tests
+        run: |
+          ./desktop/tests/InstallerTests.ps1
+          ./desktop/tests/InstallerSignatureTests.ps1
+          ./desktop/tests/InstallerNativeTests.ps1 -MakeNsis $env:MAKENSIS
+          ./desktop/tests/InstallerFileSafetyTests.ps1 -MakeNsis $env:MAKENSIS
+          ./desktop/tests/InstallerIdentityTests.ps1 -MakeNsis $env:MAKENSIS
+          ./desktop/tests/InstallerConcurrencyTests.ps1 -MakeNsis $env:MAKENSIS
+          . ./desktop/installer/prerequisites.ps1
+          $webView = Get-ZhiyueDependencyPlan (Get-ZhiyuePrerequisiteState) | Where-Object Id -eq WebView2
+          if ($webView) {
+            $setup = Save-ZhiyueDependency $webView $env:RUNNER_TEMP
+            if ((Start-ZhiyueDependency $webView $setup) -ne 0) { throw 'WebView2 setup on runner failed.' }
+          }
+          ./desktop/tests/InstallerPayloadTests.ps1 -ReleaseDirectory $env:PORTABLE_DIR -MakeNsis $env:MAKENSIS
+
+      - name: Verify files and prepare draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./.github/scripts/release-draft.ps1 -Tag $env:GITHUB_REF_NAME -Directory $env:DIST_DIR
