@@ -812,6 +812,7 @@ function releasePreview() { if (objectUrl) { URL.revokeObjectURL(objectUrl); obj
 async function closeEditor(force = false) {
   if (state.busy && !force) return false;
   if (bodyEditor.isUploading()) { editorMessage('图片正在保存，请稍后再关闭编辑器。'); return false; }
+  const returnPosition = force ? null : editorPositions.captureReturn(state.editor);
   if (!force && editorDirty() && !window.confirm('有尚未保存的内容，确定放弃这些修改吗？')) return false;
   if (!force) {
     setBusy(true);
@@ -822,6 +823,10 @@ async function closeEditor(force = false) {
   editorPositions.remember(state.editor);
   state.editorVersion++; state.editor = null; releasePreview(); editorRelations.clear();
   $('editor-dialog').close();
+  if (returnPosition && state.note) {
+    readingPane.focus({ preventScroll: true });
+    editorPositions.restoreReading(returnPosition, state.note);
+  }
   drafts.refresh();
   return true;
 }
@@ -848,7 +853,7 @@ function graphFolderActions(id) {
     disabled: state.cards.some(card => card.chapterId === id) || state.chapters.some(item => item.parentId === id) });
   return items;
 }
-async function openEditor(card = null, { properties = false, returnView = 'files', folderId = currentParent(), draft = null } = {}) {
+async function openEditor(card = null, { properties = false, returnView = 'files', folderId = currentParent(), draft = null, reading = null } = {}) {
   if (state.busy) return;
   if (!drafts.allowOpen()) return;
   closeContextMenu();
@@ -867,7 +872,7 @@ async function openEditor(card = null, { properties = false, returnView = 'files
   $('save-note').textContent = '保存';
   editorMessage('保存后继续编辑 · Ctrl+S；“保存并返回”回到原视图。');
   $('editor-dialog').showModal(); $('title-input').focus(); resizeTitle();
-  editorPositions.restore(state.editor, initialValues, { properties, draft });
+  editorPositions.restore(state.editor, initialValues, { properties, draft, reading });
   drafts.refresh();
   if (draft) {
     drafts.changed();
@@ -928,6 +933,7 @@ async function saveNote(event, { keepOpen = false } = {}) {
   const richCaret = focused && $('body-input').contains(focused) ? bodyEditor.captureSelection() : null;
   const caret = typeof focused?.selectionStart === 'number' && typeof focused?.selectionEnd === 'number' ? { start: focused.selectionStart, end: focused.selectionEnd, direction: focused.selectionDirection, scroll: focused.scrollTop } : null;
   const editorScroll = $('editor-fields').scrollTop;
+  const returnPosition = keepOpen ? null : editorPositions.captureReturn(editor);
   editor.saving = true; editor.saveFailed = false;
   setBusy(true); $('save-note').textContent = '保存中…';
   editorMessage('正在保存到本地…');
@@ -970,7 +976,11 @@ async function saveNote(event, { keepOpen = false } = {}) {
     const refreshed = editor.returnView === 'files'
       ? await reloadAll(savedId, { revealPreferred: true })
       : await reloadAll();
-    if (!keepOpen && refreshed && editor.returnView === 'files') { setView('files'); $('files-view').classList.add('reading'); }
+    if (!keepOpen && refreshed && editor.returnView === 'files') {
+      setView('files'); $('files-view').classList.add('reading');
+      readingPane.focus({ preventScroll: true });
+      if (returnPosition && state.note?.id === savedId) editorPositions.restoreReading(returnPosition, state.note);
+    }
     const notice = refreshed ? '已保存。' : `笔记 #${savedId} 已保存，列表暂时读取失败。重新读取即可，无需再次创建。`;
     editor.saving = false;
     if (keepOpen) { prepareCategoryPicker(values.category); editorMessage(notice, !refreshed); }
@@ -1212,8 +1222,9 @@ function showContextMenu(event, keyboard = false) {
     add('删除空文件夹', () => deleteFolder(id), { danger: true });
   } else if (blankReading && state.note) {
     const id = state.note.id;
+    const reading = editorPositions.captureReading(state.note);
     title = state.note.question; trigger = $('note-title');
-    add('编辑笔记', () => editNote(id));
+    add('编辑笔记', () => editNote(id, { reading }));
     add('编辑属性', () => editNote(id, { properties: true }));
     add('在目录中定位', () => locateCurrentNote());
   } else {
@@ -1342,7 +1353,17 @@ $('move-dialog').addEventListener('cancel', event => { event.preventDefault(); c
 
 $('new-note').addEventListener('click', () => openEditor());
 $('empty-create').addEventListener('click', () => openEditor());
-$('edit-note').addEventListener('click', () => { if (state.note) openEditor(state.note); });
+let readingBeforeEdit = null;
+$('edit-note').addEventListener('pointerdown', event => {
+  if (event.button === 0 && state.note) readingBeforeEdit = editorPositions.captureReading(state.note);
+});
+$('edit-note').addEventListener('click', event => {
+  if (state.note) {
+    const reading = (event.detail ? readingBeforeEdit : null) ?? editorPositions.captureReading(state.note);
+    openEditor(state.note, { reading });
+  }
+  readingBeforeEdit = null;
+});
 $('locate-note').addEventListener('click', locateCurrentNote);
 $('delete-note').addEventListener('click', () => deleteNote());
 $('close-editor').addEventListener('click', () => closeEditor());
@@ -1453,6 +1474,7 @@ document.addEventListener('keydown', event => {
     event.preventDefault();
     if (state.busy) return;
     if (state.view === 'graph') { graph.focusSearch(); return; }
+    if (state.view === 'files' && readingPane.contains(event.target) && readingSearch.openFind()) return;
     rememberReadingPosition(); setView('files'); $('files-view').classList.remove('reading');
     workspaceMemory?.setListHidden(false);
     $('search-input').focus(); $('search-input').select();

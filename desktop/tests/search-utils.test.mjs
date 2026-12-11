@@ -70,6 +70,14 @@ test('Chinese phrases highlight the original contiguous phrase', () => {
   assert.deepEqual(search.searchRanges('线程 安全与线程调度', '“线程 安全”'), { ranges: [{ start: 0, end: 5 }], total: 1 });
 });
 
+test('local find keeps spaces and quotes literal and navigates distinct occurrences', () => {
+  const find = (text, query) => search.searchRanges(text, query, 500, { literal: true });
+  assert.deepEqual(find('Ａ B "a b" A  B', 'a b'), { ranges: [{ start: 0, end: 3 }, { start: 5, end: 8 }], total: 2 });
+  assert.deepEqual(find('Ａ B "a b"', '"a b"'), { ranges: [{ start: 4, end: 9 }], total: 1 });
+  assert.deepEqual(find('人人人人', '人人'), { ranges: [{ start: 0, end: 2 }, { start: 2, end: 4 }], total: 2 });
+  assert.deepEqual(find('İ📝问 答', '问 答'), { ranges: [{ start: 3, end: 6 }], total: 1 });
+});
+
 test('overlapping occurrences merge, while adjacent independent occurrences remain navigable', () => {
   assert.deepEqual(search.searchRanges('banana', 'ana na'), { ranges: [{ start: 1, end: 6 }], total: 1 });
   assert.deepEqual(search.searchRanges('aaaa', 'aa'), { ranges: [{ start: 0, end: 4 }], total: 1 });

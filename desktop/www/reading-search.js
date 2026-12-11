@@ -13,6 +13,7 @@ export function createReadingSearch({ getCards = () => [], onOpenLink = () => {}
   const linkLimit = 2000;
   let rendered = null, marks = [], current = -1, total = 0;
   let parsedAnswer = null, parsed = null, linkTargets = new Map(), dismissed = false;
+  let findOpen = false, composing = false, listHit = 0;
   const linkNotice = document.createElement('p');
   linkNotice.className = 'muted'; linkNotice.hidden = true;
   linkNotice.textContent = '链接较多，仅前 2,000 处支持跳转。';
@@ -29,6 +30,10 @@ export function createReadingSearch({ getCards = () => [], onOpenLink = () => {}
     document.getElementById('search-input').focus({ preventScroll: true });
   });
   const count = document.createElement('span');
+  const input = document.createElement('input');
+  input.id = 'reading-find-input'; input.type = 'text'; input.maxLength = 1000;
+  input.placeholder = '在本篇笔记内查找'; input.autocomplete = 'off'; input.hidden = true;
+  input.setAttribute('aria-label', input.placeholder);
   count.className = 'reading-search-count';
   count.setAttribute('role', 'status'); count.setAttribute('aria-live', 'polite'); count.setAttribute('aria-atomic', 'true');
   const controls = document.createElement('div'); controls.className = 'reading-search-controls';
@@ -42,7 +47,7 @@ export function createReadingSearch({ getCards = () => [], onOpenLink = () => {}
   const next = button('↓', '下一处命中', () => move(1));
   button('关闭', '关闭正文搜索高亮（Esc）', dismiss);
   const notice = document.createElement('span'); notice.className = 'reading-search-limit'; notice.hidden = true;
-  bar.append(back, count, controls, notice);
+  bar.append(back, input, count, controls, notice);
   toolbar.after(bar);
   let toolbarHeight = 0;
   function measureToolbar() {
@@ -67,7 +72,7 @@ export function createReadingSearch({ getCards = () => [], onOpenLink = () => {}
       mark.classList.add('is-current');
       mark.setAttribute('aria-current', 'true');
     }
-    count.textContent = total ? `命中 ${current + 1} / ${total.toLocaleString('zh-CN')} 处` : '本文没有匹配内容';
+    count.textContent = total ? `命中 ${current + 1} / ${total.toLocaleString('zh-CN')} 处` : findOpen && !input.value ? '' : '本文没有匹配内容';
     previous.disabled = next.disabled = marks.length < 2;
   }
 
@@ -81,57 +86,49 @@ export function createReadingSearch({ getCards = () => [], onOpenLink = () => {}
   function move(direction) { if (marks.length) jump((current + direction + marks.length) % marks.length); }
 
   function removeHighlights() {
-    const position = pane.scrollTop;
-    for (const group of marks) for (const mark of group) mark.replaceWith(...mark.childNodes);
-    title.normalize(); body.normalize();
-    marks = []; current = -1; total = 0; bar.hidden = true;
-    pane.scrollTop = position;
+    if (marks.length) {
+      for (const group of marks) for (const mark of group) mark.replaceWith(...mark.childNodes);
+      title.normalize(); body.normalize();
+    }
+    marks = []; current = -1; total = 0;
   }
-  function clear() { removeHighlights(); rendered = null; dismissed = false; }
+  function resetFind() {
+    findOpen = false; composing = false; input.value = ''; input.hidden = true; back.hidden = false;
+  }
+  function clear() {
+    resetFind(); removeHighlights(); rendered = null; dismissed = false; bar.hidden = true;
+  }
   function dismiss() {
     const restoreFocus = bar.contains(document.activeElement);
-    dismissed = true;
-    removeHighlights();
+    const position = pane.scrollTop;
+    if (findOpen) {
+      resetFind();
+      updateHighlights(listHit);
+    } else {
+      dismissed = true; removeHighlights(); bar.hidden = true;
+    }
+    pane.scrollTop = position;
     if (restoreFocus && title.getClientRects().length) title.focus({ preventScroll: true });
   }
 
-  function renderText(target, text, query, links = []) {
-    const result = searchRanges(text, query, limit - marks.length);
-    total += result.total;
-    const groups = result.ranges.map(() => []);
-    marks.push(...groups);
+  function renderPlainBody(text, links) {
     const fragment = document.createDocumentFragment();
-    let rangeIndex = 0;
-    // A hit may cross a link boundary: keep its pieces in one navigation group.
-    function appendText(parent, start, end) {
-      let cursor = start;
-      while (cursor < end) {
-        while (result.ranges[rangeIndex]?.end <= cursor) rangeIndex++;
-        const range = result.ranges[rangeIndex];
-        if (!range || range.start >= end) { parent.append(document.createTextNode(text.slice(cursor, end))); break; }
-        if (cursor < range.start) { parent.append(document.createTextNode(text.slice(cursor, range.start))); cursor = range.start; }
-        const stop = Math.min(end, range.end);
-        const mark = document.createElement('mark');
-        mark.className = 'search-hit reading-search-hit'; mark.textContent = text.slice(cursor, stop);
-        parent.append(mark); groups[rangeIndex].push(mark); cursor = stop;
-      }
-    }
     let cursor = 0;
     for (const link of links) {
-      appendText(fragment, cursor, link.start);
+      fragment.append(text.slice(cursor, link.start));
       const targetTitle = linkTargets.get(link.targetId);
       const element = document.createElement(targetTitle === null ? 'span' : 'a');
       element.className = targetTitle === null ? 'note-link-missing' : 'note-inline-link';
       element.title = targetTitle === null ? `目标笔记已不存在（#${link.targetId}）` : `打开笔记：${targetTitle}`;
       if (targetTitle !== null) { element.href = '#'; element.dataset.noteId = String(link.targetId); }
-      appendText(element, link.start, link.end); fragment.append(element); cursor = link.end;
+      element.textContent = text.slice(link.start, link.end); fragment.append(element); cursor = link.end;
     }
-    appendText(fragment, cursor, text.length);
-    target.replaceChildren(fragment);
+    fragment.append(text.slice(cursor));
+    body.replaceChildren(fragment);
   }
 
   // Keep formatted nodes and links intact; one search hit can span several text styles.
-  function highlightRichBody(query) {
+  function highlight(element, query) {
     if (!query) return;
     let text = '';
     const runs = [];
@@ -145,11 +142,13 @@ export function createReadingSearch({ getCards = () => [], onOpenLink = () => {}
       for (const child of element.childNodes) collect(child);
       if (/^(P|DIV|H[1-6]|LI|BLOCKQUOTE|PRE)$/.test(element.tagName) && !text.endsWith('\n')) text += '\n';
     }
-    for (const child of body.childNodes) collect(child);
-    const result = searchRanges(text, query, limit - marks.length);
+    for (const child of element.childNodes) collect(child);
+    const result = searchRanges(text, query, limit - marks.length, { literal: findOpen });
     const groups = result.ranges.map(() => []);
     let rangeIndex = 0;
     for (const run of runs) {
+      while (result.ranges[rangeIndex]?.end <= run.start) rangeIndex++;
+      if (!result.ranges[rangeIndex] || result.ranges[rangeIndex].start >= run.end) continue;
       const fragment = document.createDocumentFragment();
       let cursor = run.start;
       while (cursor < run.end) {
@@ -168,6 +167,41 @@ export function createReadingSearch({ getCards = () => [], onOpenLink = () => {}
     total += result.total;
   }
 
+  function updateHighlights(index = 0) {
+    const position = pane.scrollTop;
+    removeHighlights();
+    const query = findOpen ? input.value : dismissed ? '' : rendered.query;
+    if (findOpen || rendered.field !== 'body') highlight(title, query);
+    if (findOpen || rendered.field !== 'title') highlight(body, query);
+    bar.hidden = !findOpen && !query;
+    notice.hidden = total <= marks.length;
+    notice.textContent = notice.hidden ? '' : `仅显示前 ${marks.length} 处，请缩小关键词范围。`;
+    select(marks.length ? Math.min(Math.max(0, index), marks.length - 1) : -1);
+    pane.scrollTop = position;
+  }
+
+  function openFind() {
+    if (!rendered || detail.hidden || !pane.getClientRects().length) return false;
+    if (!findOpen) {
+      listHit = current; findOpen = true; input.hidden = false; back.hidden = true;
+      updateHighlights();
+    }
+    input.focus({ preventScroll: true }); input.select();
+    return true;
+  }
+  function find() {
+    if (!findOpen || composing) return;
+    updateHighlights(); jump(0);
+  }
+  input.addEventListener('compositionstart', () => { composing = true; });
+  input.addEventListener('compositionend', () => { composing = false; find(); });
+  input.addEventListener('input', event => { if (!event.isComposing) find(); });
+  input.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !composing && !event.isComposing && event.keyCode !== 229) {
+      event.preventDefault(); move(event.shiftKey ? -1 : 1);
+    }
+  });
+
   body.addEventListener('click', event => {
     const link = event.target.closest('a.note-inline-link');
     if (!link || !body.contains(link)) return;
@@ -184,36 +218,28 @@ export function createReadingSearch({ getCards = () => [], onOpenLink = () => {}
     for (const target of getCards()) if (targets.has(target.id)) targets.set(target.id, String(target.question ?? ''));
     const unchanged = rendered && Object.keys(values).every(key => values[key] === rendered[key]);
     if (unchanged && targets.size === linkTargets.size && [...targets].every(([id, label]) => linkTargets.get(id) === label)) return;
-    if (!unchanged) dismissed = false;
+    if (!unchanged) { dismissed = false; listHit = 0; }
+    if (rendered?.id !== card.id) resetFind();
     const position = pane.scrollTop;
     linkTargets = targets;
     rendered = values; marks = []; current = -1; total = 0;
-    const activeQuery = dismissed ? '' : values.query;
-    renderText(title, values.question, field === 'body' ? '' : activeQuery);
-    if (renderRichBody(body, values, { getNoteTitle: id => linkTargets.get(id) ?? null })) highlightRichBody(field === 'title' ? '' : activeQuery);
-    else renderText(body, parsed.text, field === 'title' ? '' : activeQuery, visibleLinks);
+    title.textContent = values.question;
+    if (!renderRichBody(body, values, { getNoteTitle: id => linkTargets.get(id) ?? null })) renderPlainBody(parsed.text, visibleLinks);
     linkNotice.hidden = Boolean(rich) || parsed.links.length <= linkLimit;
-    bar.hidden = !activeQuery;
-    if (activeQuery) {
-      notice.hidden = total <= marks.length;
-      notice.textContent = notice.hidden ? '' : `仅显示前 ${marks.length} 处，请缩小关键词范围。`;
-      select(marks.length ? 0 : -1);
-    }
+    updateHighlights();
     pane.scrollTop = position;
   }
 
   function jumpToFirst() {
-    if (bar.hidden && rendered?.query) {
-      const values = rendered;
-      rendered = null;
-      render(values, values.query, values.field);
-    }
+    if (findOpen) return false;
+    if (bar.hidden && rendered?.query) { dismissed = false; updateHighlights(); }
     return jump(0);
   }
 
   document.addEventListener('keydown', event => {
-    if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || bar.hidden || detail.hidden || !pane.getClientRects().length || document.querySelector('dialog[open]')) return;
+    if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || composing || event.keyCode === 229 || bar.hidden || detail.hidden || !pane.getClientRects().length || document.querySelector('dialog[open]')) return;
+    if (findOpen && !pane.contains(event.target)) return;
     event.preventDefault(); dismiss();
   });
-  return { render, jumpToFirst, clear };
+  return { render, jumpToFirst, clear, openFind };
 }

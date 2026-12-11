@@ -74,8 +74,8 @@ function pullMatch(heap) {
   return first;
 }
 
-export function searchRanges(text, query, limit = 500) {
-  const value = String(text ?? ''), terms = searchTerms(query), ranges = [];
+export function searchRanges(text, query, limit = 500, { literal = false } = {}) {
+  const value = String(text ?? ''), terms = literal && query ? [fold(query)] : searchTerms(query), ranges = [];
   if (!value.length || !terms.length) return { ranges, total: 0 };
   const folded = foldedOffsets(value), heap = [];
   const maximum = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 500;
@@ -96,7 +96,7 @@ export function searchRanges(text, query, limit = 500) {
     const nextEnd = folded.ends ? folded.ends[normalizedEnd - 1] : normalizedEnd;
     if (start !== -1 && nextStart < end) end = Math.max(end, nextEnd);
     else { finishRange(); start = nextStart; end = nextEnd; }
-    match.index = folded.text.indexOf(match.term, match.index + 1);
+    match.index = folded.text.indexOf(match.term, literal ? normalizedEnd : match.index + 1);
     if (match.index !== -1) pushMatch(heap, match);
   }
   finishRange();
