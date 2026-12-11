@@ -79,7 +79,7 @@ Windows 本地笔记软件：用文件夹整理笔记，用关系图连接知识
 2. 推送提交和标签，如 `git push --atomic origin main v0.1.4`。GitHub Actions 会核对版本、运行测试，在 Windows 上生成安装包、便携包和两份 SHA-256 文件，并创建含附件的 **Draft**。在仓库的 **Actions** 标签页可查看进度和失败的步骤。
 3. 等待 Actions 成功后，打开 **Releases** 中的草稿，核对更新说明与四个附件，再点击 **Publish release**。正式推出时取消 **Pre-release** 并设为 **Latest**；试用版勾选 **Pre-release**。应用内检查跟随最新正式版。
 
-上传中断后可重跑同一次 Actions，补齐缺少的附件。如果 GitHub 返回 502 并留下零字节、状态为 `starter` 的附件，请先核对草稿和文件名，只移除该占位附件，再重跑。已上传的完整附件会保留。
+如果标签已经推送，但 Actions 中没有运行记录，可在 **Actions → Draft Windows release → Run workflow** 选择 `main`，输入已有的版本标签。上传中断后也可重跑同一次 Actions，补齐缺少的附件。如果 GitHub 返回 502 并留下零字节、状态为 `starter` 的附件，请先核对草稿和文件名，只移除该占位附件，再重跑。已上传的完整附件会保留。
 
 ### 本地构建
 
