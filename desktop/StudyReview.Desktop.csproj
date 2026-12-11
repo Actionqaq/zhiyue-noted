@@ -6,6 +6,11 @@
     <LangVersion>latest</LangVersion>
     <PlatformTarget>x64</PlatformTarget>
     <AssemblyName>StudyReview</AssemblyName>
+    <Product>知页</Product>
+    <AssemblyTitle>知页</AssemblyTitle>
+    <Company>Actionqaq</Company>
+    <Version>0.1.2</Version>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <RootNamespace>StudyReviewDesktop</RootNamespace>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
@@ -19,6 +24,7 @@
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4258.31" />
     <Compile Include="App.cs" />
     <Compile Include="AppDialog.cs" />
+    <Compile Include="WindowFrame.cs" />
     <Compile Include="FileStore.cs" />
     <Compile Include="ReadingExport.cs" />
     <Compile Include="ReadingImport.cs" />

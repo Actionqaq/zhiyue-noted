@@ -26,7 +26,9 @@ dotnet build (Join-Path $desktopRoot 'StudyReview.Desktop.csproj') -c Release --
 if ($LASTEXITCODE -ne 0) { throw '桌面应用构建失败。' }
 
 $compiled = Join-Path $desktopRoot 'bin\Release\net48'
-$releaseRoot = Join-Path $desktopRoot ('dist\StudyReview-Windows-x64-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+$version = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $compiled 'StudyReview.exe')).ProductVersion
+$buildRoot = Join-Path $desktopRoot ('dist\' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
+$releaseRoot = Join-Path $buildRoot ('Zhiyue-Portable-Windows-x64-v' + $version)
 New-Item -ItemType Directory -Path $releaseRoot | Out-Null
 foreach ($name in @('StudyReview.exe','StudyReview.exe.config','Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.WinForms.dll')) {
     Copy-Item -LiteralPath (Join-Path $compiled $name) -Destination $releaseRoot
@@ -35,17 +37,17 @@ $loader = Join-Path $compiled 'runtimes\win-x64\native\WebView2Loader.dll'
 if (-not (Test-Path -LiteralPath $loader)) { $loader = Join-Path $compiled 'WebView2Loader.dll' }
 if (-not (Test-Path -LiteralPath $loader)) { throw '缺少WebView2Loader.dll。' }
 Copy-Item -LiteralPath $loader -Destination $releaseRoot
-Copy-Item -LiteralPath (Join-Path $compiled 'www') -Destination $releaseRoot -Recurse
+Copy-Item -LiteralPath (Join-Path $desktopRoot 'www') -Destination $releaseRoot -Recurse
 $notice = @'
-知页 · Windows x64
+知页 v{VERSION} · Windows x64
 
 完整解压 ZIP，双击 StudyReview.exe，保留同目录文件及 www 文件夹。
 支持 Windows 10 或更新版本的 x64 系统。
 便携 ZIP 需预装 .NET Framework 4.8 和 WebView2 Runtime；ZIP 不自动安装依赖。
-也可使用同版本 Zhiyue-Setup-Windows-x64-*.exe 安装版：逐项检测，已满足要求的依赖直接跳过。
+也可使用同版本 Zhiyue-Setup-Windows-x64-v{VERSION}.exe 安装版，安装时会逐项检查依赖。
 只对缺少或版本不足的依赖，征得同意后从微软官网下载、验证签名并安装，需联网；.NET 可能需要管理员许可或重启。
 安装包不会自动重启；若提示需要重启，请重启电脑后重新运行安装包。
-已有知页时先询问是否更新，默认不更新；先退出知页。更新与卸载保留本地笔记，不卸载共享运行环境。
+更新前请退出知页。安装器显示现有版本和目标版本，确认后更新或重装；遇到更高版本会停止。无法识别旧程序时可另选空目录，独立保存的本地笔记会继续沿用。
 安装版完成后从开始菜单打开知页；便携版继续直接打开 StudyReview.exe。
 安装版目录中的 zhiyue-install.ini 是卸载身份标记，请保留；遇到路径链接、文件占用或权限问题时会停止操作。
 知页安装器不修改环境变量、默认程序或防火墙规则；经同意补装或升级的微软共享运行环境属于系统变更。
@@ -62,9 +64,9 @@ $notice = @'
 首次保存富文本或富草稿会升级数据格式，请继续使用本版或更新版本，旧版无法打开。
 
 数据：%LOCALAPPDATA%\StudyReviewAssistant\workspace
-查看或备份：文件 → 打开数据文件夹 / 备份知识库。
-分享：顶部“导出”或 文件 → 导出阅读版，保存 HTML 后可用浏览器离线阅读。
-导入：顶部“导入”选择新版知页 HTML，预览后确认；内容放进新文件夹，保留原有笔记。
+查看或备份：点击“本地保存”查看数据目录，选择“备份或换电脑”保存整库备份。
+分享：选择“导出阅读版”或“本地保存 → 发给别人阅读”，保存 HTML 后可用浏览器离线阅读。
+导入：从“文件 → 导入知识库 HTML…”选择新版知页 HTML，预览后确认；内容放进新文件夹，保留原有笔记。
 关系图：通过“当前画布”切换顶层文件夹或全局图，各画布单独保存排布和视野，共用本地笔记。
 导入文件最多 32 MiB；普通网页或旧版知页 HTML 不支持。HTML 不包含复习记录、画布位置和草稿，不能替代备份。
 迁移时先退出软件，再复制完整数据目录；只复制软件不会带走笔记。
@@ -73,8 +75,10 @@ $notice = @'
 .NET：https://dotnet.microsoft.com/en-us/download/dotnet-framework/net48
 WebView2：https://developer.microsoft.com/microsoft-edge/webview2/consumer/
 '@
-Set-Content -LiteralPath (Join-Path $releaseRoot '使用说明.txt') -Value $notice -Encoding UTF8
+Set-Content -LiteralPath (Join-Path $releaseRoot '使用说明.txt') -Value ($notice.Replace('{VERSION}', $version)) -Encoding UTF8
 $zip = $releaseRoot + '.zip'
 Compress-Archive -LiteralPath $releaseRoot -DestinationPath $zip
+$hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+[IO.File]::WriteAllText(($zip + '.sha256'), ($hash + '  ' + (Split-Path $zip -Leaf) + "`r`n"), [Text.UTF8Encoding]::new($false))
 $size = (Get-ChildItem -LiteralPath $releaseRoot -File -Recurse | Measure-Object Length -Sum).Sum
-[PSCustomObject]@{Executable=(Join-Path $releaseRoot 'StudyReview.exe'); Archive=$zip; UnpackedBytes=$size; ZipBytes=(Get-Item -LiteralPath $zip).Length} | ConvertTo-Json
+[PSCustomObject]@{Executable=(Join-Path $releaseRoot 'StudyReview.exe'); Archive=$zip; UnpackedBytes=$size; ZipBytes=(Get-Item -LiteralPath $zip).Length; SHA256=$hash} | ConvertTo-Json

@@ -20,12 +20,14 @@ if (-not $MakeNsis) {
 if (-not $MakeNsis -or -not (Test-Path -LiteralPath $MakeNsis -PathType Leaf)) {
     throw 'NSIS compiler not found. Pass -MakeNsis with the path to portable NSIS 3 makensis.exe (https://nsis.sourceforge.io/Download).'
 }
-if ((Split-Path $releaseRoot -Leaf) -notmatch '^StudyReview-Windows-x64-(\d{8})-(\d{6})$') {
-    throw 'Use a timestamped release directory produced by desktop/build.ps1.'
+if ((Split-Path $releaseRoot -Leaf) -notmatch '^Zhiyue-Portable-Windows-x64-v(\d+\.\d+\.\d+)$') {
+    throw 'Use the versioned portable directory produced by desktop/build.ps1.'
 }
-$stamp = $Matches[1] + '-' + $Matches[2]
-$date = [DateTime]::ParseExact($stamp, 'yyyyMMdd-HHmmss', [Globalization.CultureInfo]::InvariantCulture)
-$version = '1.' + $date.ToString('yyyy') + '.' + $date.ToString('MMdd') + '.' + $date.ToString('HHmm')
+$version = $Matches[1]
+$metadata = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $releaseRoot 'StudyReview.exe'))
+if ($metadata.ProductName -ne '知页' -or $metadata.ProductVersion -ne $version -or $metadata.FileVersion -ne "$version.0") {
+    throw 'The portable directory name and executable product/version must match.'
+}
 $rootFiles = @('StudyReview.exe', 'StudyReview.exe.config', 'Microsoft.Web.WebView2.Core.dll', 'Microsoft.Web.WebView2.WinForms.dll', 'WebView2Loader.dll', '使用说明.txt')
 foreach ($name in $rootFiles) {
     if (-not (Test-Path -LiteralPath (Join-Path $releaseRoot $name) -PathType Leaf)) { throw ('Missing payload file: ' + $name) }
@@ -42,7 +44,8 @@ foreach ($entry in @(Get-ChildItem -LiteralPath $releaseRoot -Recurse -Force)) {
     if ($entry.Name -match '^(workspace\.json($|\.)|editor-draft\.json$|\.env($|\.))') { throw 'Private workspace/draft/config files cannot be packaged.' }
 }
 if (-not (Test-Path -LiteralPath (Join-Path $releaseRoot 'www\index.html'))) { throw 'Missing www/index.html.' }
-$scratch = Join-Path $repoRoot ('output\installer-' + $stamp)
+$buildRoot = Split-Path $releaseRoot -Parent
+$scratch = Join-Path $repoRoot ('output\installer-' + (Split-Path $buildRoot -Leaf) + '-v' + $version)
 New-Item -ItemType Directory -Path $scratch -Force | Out-Null
 function Escape-Nsis([string]$value) { $value.Replace('$', '$$').Replace('"', '$\"') }
 $install = @()
@@ -80,8 +83,8 @@ $utf8 = [Text.UTF8Encoding]::new($true)
 [IO.File]::WriteAllLines($removeFile, $remove, $utf8)
 [IO.File]::WriteAllLines($validateInstallFile, $validateInstall, $utf8)
 [IO.File]::WriteAllLines($validateRemoveFile, $validateRemove, $utf8)
-$output = Join-Path $desktopRoot ('dist\Zhiyue-Setup-Windows-x64-' + $stamp + '.exe')
-& $MakeNsis /V3 "/DPAYLOAD=$releaseRoot" "/DPAYLOAD_INCLUDE=$installFile" "/DREMOVE_INCLUDE=$removeFile" "/DVALIDATE_INSTALL_INCLUDE=$validateInstallFile" "/DVALIDATE_REMOVE_INCLUDE=$validateRemoveFile" "/DOUTPUT=$output" "/DRELEASE=$stamp" "/DVERSION=$version" (Join-Path $desktopRoot 'installer\zhiyue.nsi')
+$output = Join-Path $buildRoot ('Zhiyue-Setup-Windows-x64-v' + $version + '.exe')
+& $MakeNsis /V3 "/DPAYLOAD=$releaseRoot" "/DPAYLOAD_INCLUDE=$installFile" "/DREMOVE_INCLUDE=$removeFile" "/DVALIDATE_INSTALL_INCLUDE=$validateInstallFile" "/DVALIDATE_REMOVE_INCLUDE=$validateRemoveFile" "/DOUTPUT=$output" "/DVERSION=$version" (Join-Path $desktopRoot 'installer\zhiyue.nsi')
 if ($LASTEXITCODE -ne 0) { throw 'NSIS build failed.' }
 $hash = (Get-FileHash -LiteralPath $output -Algorithm SHA256).Hash.ToLowerInvariant()
 [IO.File]::WriteAllText(($output + '.sha256'), ($hash + '  ' + (Split-Path $output -Leaf) + "`r`n"), [Text.UTF8Encoding]::new($false))

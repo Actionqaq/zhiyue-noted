@@ -3,7 +3,7 @@ import { request } from './bridge.js';
 export function createReadingExport({ getCards, getFolders, getCurrentNoteId, getCurrentFolder, isBusy, notify }) {
   const trigger = document.createElement('button');
   trigger.id = 'export-reading-button'; trigger.type = 'button';
-  trigger.className = 'secondary-button reading-export-trigger'; trigger.textContent = '导出';
+  trigger.className = 'secondary-button reading-export-trigger'; trigger.textContent = '导出阅读版';
   trigger.title = '导出阅读版'; trigger.setAttribute('aria-haspopup', 'dialog');
   document.getElementById('settings-button').before(trigger);
 
@@ -14,7 +14,12 @@ export function createReadingExport({ getCards, getFolders, getCurrentNoteId, ge
   document.body.append(dialog);
   const $ = id => dialog.querySelector(`#${id}`);
   const scope = $('reading-export-scope'), confirm = $('confirm-reading-export');
+  const settings = document.getElementById('settings-dialog');
+  const settingsExport = document.getElementById('settings-export-reading');
+  const settingsBackup = document.getElementById('settings-backup');
+  const settingsStatus = document.getElementById('settings-action-status');
   let saving = false, noteId = null, folderId = 'all', previousFocus = null;
+  let backingUp = false, returnToSettings = false;
 
   function selection() {
     const cards = getCards();
@@ -64,11 +69,25 @@ export function createReadingExport({ getCards, getFolders, getCurrentNoteId, ge
     confirm.textContent = value ? '正在导出…' : '选择位置并导出';
     preview();
   }
-  function open() {
-    if (dialog.open || saving) return false;
-    if (isBusy()) { notify('请等待当前操作完成后再导出。', true); return false; }
-    if (document.querySelector('dialog[open]')) { notify('请先关闭当前弹窗，再导出已保存的笔记。', true); return false; }
-    previousFocus = document.activeElement;
+  function settingsMessage(text, failed = false) {
+    settingsStatus.textContent = text;
+    settingsStatus.classList.toggle('error', failed);
+    if (!settings.open) notify(text, failed);
+  }
+  function open(fromSettings = false) {
+    if (dialog.open || saving || backingUp) return false;
+    if (isBusy()) {
+      (fromSettings ? settingsMessage : notify)('请等待当前操作完成后再导出。', true);
+      return false;
+    }
+    const currentDialog = document.querySelector('dialog[open]');
+    if (currentDialog && !(fromSettings && currentDialog === settings)) {
+      notify('请先关闭当前弹窗，再导出已保存的笔记。', true);
+      return false;
+    }
+    returnToSettings = fromSettings && settings.open;
+    previousFocus = returnToSettings ? settingsExport : document.activeElement;
+    if (returnToSettings) { settingsStatus.textContent = ''; settings.close(); }
     noteId = getCurrentNoteId(); folderId = getCurrentFolder();
     const hasNote = getCards().some(card => card.id === noteId);
     scope.querySelector('[value="note"]').disabled = !hasNote;
@@ -80,6 +99,7 @@ export function createReadingExport({ getCards, getFolders, getCurrentNoteId, ge
   function close() {
     if (saving) return;
     dialog.close();
+    if (returnToSettings) { returnToSettings = false; settings.showModal(); }
     const focus = previousFocus && previousFocus !== document.body && previousFocus.isConnected
       && previousFocus.getClientRects().length && !previousFocus.matches(':disabled') ? previousFocus : trigger;
     focus.focus({ preventScroll: true });
@@ -102,10 +122,34 @@ export function createReadingExport({ getCards, getFolders, getCurrentNoteId, ge
     } catch (error) { status(error.message || '导出失败，请重试。', true); }
     finally { setSaving(false); }
     if (exported) {
-      close(); notify(`已导出 ${exported.noteCount} 篇笔记：${exported.fileName}`);
+      close();
+      (settings.open ? settingsMessage : notify)(`已导出 ${exported.noteCount} 篇笔记：${exported.fileName}`);
     }
   }
-  trigger.addEventListener('click', open);
+  async function backup() {
+    if (backingUp) return;
+    backingUp = true;
+    settingsBackup.disabled = true;
+    settingsExport.disabled = true;
+    settingsMessage('请选择备份文件夹的保存位置。');
+    try {
+      const response = await request('/backup', { method: 'POST', timeoutMs: null });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result?.message || '备份失败，请重试。');
+      if (result?.cancelled === true) settingsMessage('已取消备份。');
+      else if (result?.cancelled === false && result.directory) settingsMessage(`整库备份已保存到 ${result.directory}`);
+      else throw new Error('暂时无法确认备份结果，请检查保存位置。');
+    } catch (error) { settingsMessage(error.message || '备份失败，请重试。', true); }
+    finally {
+      backingUp = false;
+      settingsBackup.disabled = false;
+      settingsExport.disabled = false;
+      if (settings.open && [settings, document.body].includes(document.activeElement)) settingsBackup.focus();
+    }
+  }
+  settingsBackup.addEventListener('click', backup);
+  settingsExport.addEventListener('click', () => open(true));
+  trigger.addEventListener('click', () => open());
   scope.addEventListener('change', () => { status(); preview(); });
   $('close-reading-export').addEventListener('click', close);
   $('cancel-reading-export').addEventListener('click', close);

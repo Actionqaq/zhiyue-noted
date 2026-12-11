@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory = $true)]
-    [string]$MakeNsis
+    [string]$MakeNsis,
+    [string]$LegacyExecutable
 )
 
 $ErrorActionPreference = 'Stop'
@@ -19,9 +20,14 @@ function Assert($condition, $message) {
 }
 
 $compiler = (Resolve-Path -LiteralPath $MakeNsis).Path
+$project = [xml](Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $PSScriptRoot '..\StudyReview.Desktop.csproj'))
+$version = $project.Project.PropertyGroup.Version
 $harness = Join-Path $testRoot 'installer-checks.exe'
-& $compiler /V2 "/DTEST_ROOT=$testRoot" "/DTEST_OUTPUT=$harness" (Join-Path $PSScriptRoot 'installer-checks.nsi')
-if ($LASTEXITCODE -ne 0) { throw "NSIS harness compilation failed: $LASTEXITCODE" }
+function New-Harness([string]$fixtureVersion, [string]$path) {
+    & $compiler /V2 "/DVERSION=$version" "/DFIXTURE_VERSION=$fixtureVersion" "/DTEST_ROOT=$testRoot" "/DTEST_OUTPUT=$path" (Join-Path $PSScriptRoot 'installer-checks.nsi')
+    if ($LASTEXITCODE -ne 0) { throw "NSIS harness compilation failed: $LASTEXITCODE" }
+}
+New-Harness $version $harness
 Assert (Test-Path -LiteralPath $harness -PathType Leaf) 'The native NSIS harness must be compiled.'
 
 function Run-Case($name, $expectedCode, $shouldPass) {
@@ -36,12 +42,20 @@ function Run-Case($name, $expectedCode, $shouldPass) {
     Assert ($marker -eq $shouldPass) "$name returned an unexpected directory-check outcome."
 }
 
-foreach ($name in @('empty', 'existing', 'unknown-file', 'unknown-directory', 'approved', 'locked')) {
+foreach ($name in @('empty', 'existing', 'unknown-file', 'unknown-directory', 'unknown-version', 'approved', 'locked', 'downgrade', 'approved-changed')) {
     New-Item -ItemType Directory -Path (Join-Path $testRoot $name) | Out-Null
 }
 foreach ($name in @('existing', 'approved', 'locked')) {
-    [IO.File]::WriteAllText((Join-Path $testRoot "$name\StudyReview.exe"), 'Isolated program fixture, not a runnable application.')
+    Copy-Item -LiteralPath $harness -Destination (Join-Path $testRoot "$name\StudyReview.exe")
     [IO.File]::WriteAllText((Join-Path $testRoot "$name\workspace.json"), '{"test":"preserve fixture"}')
+}
+[IO.File]::WriteAllText((Join-Path $testRoot 'unknown-version\StudyReview.exe'), 'Unrecognized executable fixture.')
+New-Harness '100.0.0' (Join-Path $testRoot 'downgrade\StudyReview.exe')
+New-Harness '0.0.1' (Join-Path $testRoot 'approved-changed\StudyReview.exe')
+if ($LegacyExecutable) {
+    $legacyDirectory = Join-Path $testRoot 'approved-legacy'
+    New-Item -ItemType Directory -Path $legacyDirectory | Out-Null
+    Copy-Item -LiteralPath $LegacyExecutable -Destination (Join-Path $legacyDirectory 'StudyReview.exe')
 }
 [IO.File]::WriteAllText((Join-Path $testRoot 'unknown-file\unrelated.txt'), 'Do not merge an installation into this directory.')
 New-Item -ItemType Directory -Path (Join-Path $testRoot 'unknown-directory\unrelated') | Out-Null
@@ -55,6 +69,11 @@ Run-Case 'absent' 0 $true
 Run-Case 'existing' 1602 $false
 Run-Case 'unknown-file' 1 $false
 Run-Case 'unknown-directory' 1 $false
+Run-Case 'unknown-version' 1 $false
+Run-Case 'downgrade' 1 $false
+Run-Case 'relocate-downgrade' 1 $false
+Run-Case 'approved-changed' 1602 $false
+if ($LegacyExecutable) { Run-Case 'approved-legacy' 0 $true }
 Run-Case 'approved' 0 $true
 Run-Case 'write-error' 1 $false
 Run-Case 'write-success' 0 $true

@@ -2,14 +2,20 @@
 
 Windows 本地笔记软件：用文件夹整理笔记，用关系图连接知识。支持搜索、封面、深浅主题和独立复习模式，数据离线保存在本机。
 
-## 启动
+**[下载知页 Windows 安装版 · v0.1.2](https://github.com/Actionqaq/zhiyue-noted/releases/download/v0.1.2/Zhiyue-Setup-Windows-x64-v0.1.2.exe)**　[便携 ZIP](https://github.com/Actionqaq/zhiyue-noted/releases/download/v0.1.2/Zhiyue-Portable-Windows-x64-v0.1.2.zip)　[版本说明与校验文件](https://github.com/Actionqaq/zhiyue-noted/releases/tag/v0.1.2)
 
-支持 Windows 10 或更新版本的 x64 系统。发布包提供两种用法，GitHub 的 **Code → Download ZIP** 是源码，不能直接运行。
+支持 Windows 10/11 x64。先登录有本仓库访问权限的 GitHub 账号，点击上面的安装版；也可以从仓库首页右侧进入 **Releases → v0.1.2 → Assets**，选择 `Zhiyue-Setup-Windows-x64-v0.1.2.exe`。双击下载的文件，安装完成后从开始菜单打开「知页」。日常使用可以离线。
+
+## 安装与更新
+
+首次使用推荐安装版，它会检查本机运行环境。使用便携版时请完整解压下载的 ZIP。GitHub 的 **Code → Download ZIP** 提供的是项目源码。
 
 - **安装版**：运行 `Zhiyue-Setup-Windows-x64-*.exe`。安装包逐项检查 [.NET Framework 4.8](https://dotnet.microsoft.com/en-us/download/dotnet-framework/net48)（或更高版本）与 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/consumer/)（114 或更高版本），**已有且满足要求的依赖不下载、不重复安装**；缺少或版本不足时，征得同意后从微软官网下载并验证签名。首次补装需联网，.NET 安装可能要求管理员许可或重启；不会自动重启，提示重启后请重启并重新运行安装包。安装完成可从开始菜单打开知页。
-- **便携版**：完整解压 `StudyReview-Windows-x64-*.zip`，双击 `StudyReview.exe`；保留同目录 DLL、配置与 `www/`。便携版不自动安装依赖，需先具备上述运行环境。
+- **便携版**：完整解压便携 ZIP，双击 `StudyReview.exe`，保留同目录 DLL、配置与 `www/`。便携版需先具备上述运行环境。
 
 安装版默认放在当前用户的 `%LOCALAPPDATA%\Programs\Zhiyue`。发现目标位置已有知页时，先询问是否更新，默认“不更新”；请先退出正在运行的知页。更新与卸载保留独立数据目录中的笔记、图片和草稿，不卸载共享运行环境。安装版和便携版默认读取同一数据目录，切换版本前仍建议备份。
+
+从 v0.1.2 安装包起，确认窗口会显示识别到的旧版本和即将安装的版本。同版本可重新安装。遇到更高版本时请换用相同或更新的安装包；遇到无法识别的本地试验版时，请改选空文件夹，安装后仍会使用原来的默认笔记目录。
 
 安装器不修改系统环境变量、默认程序或防火墙规则。缺少依赖时，经同意执行的微软安装器会安装或升级相应共享运行环境，不能将此理解为“系统零改动”。安装与卸载不能同时运行；遇到路径链接、文件占用或权限问题会停止，卸载也会核对安装标记与实际路径，避免在错误位置删除文件。请保留程序目录中的 `zhiyue-install.ini`。
 
@@ -18,6 +24,8 @@ Windows 本地笔记软件：用文件夹整理笔记，用关系图连接知识
 运行环境就绪后可离线使用，无须 Java、MySQL、Node.js 或另行启动后端服务。
 
 常用操作：阅读正文时，按 `Ctrl+F` 查找当前笔记，用 Enter / Shift+Enter 跳到下一处或上一处，Esc 关闭。焦点在目录或笔记列表时，`Ctrl+F` 搜索笔记列表。关系视图中同一快捷键查找节点。
+
+从 v0.1.2 起，选中父文件夹后，即使笔记都在下一级，也可以从列表空状态直接查看子文件夹里符合筛选的笔记。进入「复习」，先回想，再点「展开正文」，用「记住了」或「再看一次」记录结果。答完本轮即可只重练标记为待巩固的篇目；单纯翻页不会记录结果。
 
 左上角可分别收起或展开目录、笔记列表。目录和笔记列表之间、列表和正文之间的分隔线支持拖动调宽；笔记编辑与文件夹属性窗口可拖动右下角调整大小。尺寸会在本机记住，双击拖动处恢复默认。分隔线获得焦点后可用左右键微调，弹窗右下角可用方向键调整宽高，按 Enter 恢复默认。窗口变小时自动限制尺寸，保留原有偏好；窄屏继续使用列表与正文切换。
 
@@ -45,13 +53,13 @@ Windows 本地笔记软件：用文件夹整理笔记，用关系图连接知识
 %LOCALAPPDATA%\StudyReviewAssistant\workspace
 ```
 
-通过菜单 **文件 → 打开数据文件夹 / 备份知识库** 管理数据。软件与笔记分开存放，复制软件目录不会带走个人笔记。
+点击 **本地保存** 可查看数据目录，并按用途选择操作。也可从 **文件** 菜单选择「导出阅读版」或「备份知识库」。软件与笔记分开存放，迁移时请携带知识库备份。
 
-分享时点击顶部“导出”，或 **文件 → 导出阅读版**，选择当前笔记、当前文件夹（含子文件夹）或整个知识库，保存为单个 HTML 文件。对方用浏览器即可离线阅读目录、正文排版、正文图片、封面与已导出笔记之间的跳转。范围外的关联不会自动带出其他笔记；只导出已保存内容。
+分享时点击顶部「导出阅读版」或 **本地保存 → 发给别人阅读**，选择当前笔记、当前文件夹（含子文件夹）或整个知识库，保存为单个 HTML 文件。对方用浏览器即可离线阅读目录、正文排版、正文图片、封面与已导出笔记之间的跳转。范围外的关联不会自动带出其他笔记；只导出已保存内容。
 
 导入时点击顶部“导入”，或 **文件 → 导入知识库 HTML…**，选择新版知页导出的 HTML，检查预览数量后确认。笔记、分类、文件夹、封面和范围内关联会追加到新的独立文件夹；原有内容保留，正文链接自动对应到新编号。支持单文件最多 32 MiB，较大的知识库可按文件夹分别导出。旧版知页阅读 HTML、普通网页与其他软件 HTML 暂不支持。HTML 不包含复习记录、画布位置和草稿，不能替代整库备份。
 
-迁移或恢复时先退出软件、保留目标目录原有数据的副本，再复制完整数据目录（包括图片附件）。知识库备份不包含主题、折叠状态等界面偏好。
+换电脑前，在原机选择 **本地保存 → 备份或换电脑**，选一个知识库以外的位置，把生成的整个备份文件夹带到新机。在新机打开知页，在「本地保存」查看数据目录，然后退出知页。将原数据目录改名留存，在原位置建立同名空目录，再把备份文件夹里的全部内容复制进去。再次打开知页后，可核对笔记、复习记录和图片。主题、分栏等界面偏好保存在各自电脑上。
 
 编辑后仍需正式保存；正文草稿会保留格式和已插入图片，不包含尚未保存的封面与关联变动，也不能代替备份。删除操作不能在界面中撤销。
 
@@ -84,10 +92,10 @@ desktop/
 生成安装版还需 [NSIS 3 Unicode 编译器](https://nsis.sourceforge.io/Download)，可解压官方 ZIP 使用，无须安装到系统。将下面路径替换为本次生成的发布目录与 `makensis.exe`：
 
 ```powershell
-.\desktop\build-installer.ps1 -ReleaseDirectory '.\desktop\dist\StudyReview-Windows-x64-YYYYMMDD-HHMMSS' -MakeNsis 'D:\Tools\NSIS\makensis.exe'
+.\desktop\build-installer.ps1 -ReleaseDirectory '.\desktop\dist\<本次构建目录>\Zhiyue-Portable-Windows-x64-v0.1.2' -MakeNsis 'D:\Tools\NSIS\makensis.exe'
 ```
 
-产物为 `desktop/dist/Zhiyue-Setup-Windows-x64-*.exe` 及对应 SHA256 文件。只打包程序文件，不包含默认数据目录。依赖决策检查：`powershell.exe -NoProfile -ExecutionPolicy Bypass -File desktop/tests/InstallerTests.ps1`；这些检查通过模拟状态和安装结果验证，不会安装或卸载本机依赖。
+安装包 `Zhiyue-Setup-Windows-x64-v0.1.2.exe`、便携 ZIP 和各自的 SHA256 文件放在同一次构建的目录下。只打包程序文件，不包含默认数据目录。依赖决策检查：`powershell.exe -NoProfile -ExecutionPolicy Bypass -File desktop/tests/InstallerTests.ps1`；这些检查通过模拟状态和安装结果验证，不会安装或卸载本机依赖。
 
 原生安装检查可运行 `desktop/tests/InstallerNativeTests.ps1 -MakeNsis <编译器路径>`；文件安装与卸载检查可运行 `desktop/tests/InstallerPayloadTests.ps1 -MakeNsis <编译器路径> -ReleaseDirectory <发布目录>`。后者需先构建安装包、且本机依赖已齐全；检查只在 `output/` 使用隔离数据，不注册真实卸载项、不创建开始菜单快捷方式。
 

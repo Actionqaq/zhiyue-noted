@@ -15,11 +15,16 @@ import { renderRichBody, normalizeRichBody, richBodyToText } from './rich-body.j
 import { createPanelSizing } from './panel-sizing.js';
 import { createDialogSizing } from './dialog-sizing.js';
 import { createEditorPositions } from './editor-position.js';
+import { ReviewRound } from './review-round.js';
 
 const $ = id => document.getElementById(id);
 const noteBodyLimitBytes = 1024 * 1024;
 const textEncoder = new TextEncoder();
-const state = { cards: [], chapters: [], folder: 'all', note: null, busy: false, loaded: false, view: 'files', reviewId: null, collapsed: new Set(), read: 0, detailRead: 0, editorVersion: 0, editor: null, drag: null };
+const state = { cards: [], chapters: [], folder: 'all', note: null, busy: false, loaded: false, view: 'files', collapsed: new Set(), read: 0, detailRead: 0, editorVersion: 0, editor: null, drag: null };
+let reviewRound = new ReviewRound([]);
+let reviewScopeKey = '';
+let reviewingWeakNotes = false;
+let pendingReviewRound = null;
 let objectUrl = null;
 let searchTimer = null;
 let searchComposing = false;
@@ -343,7 +348,6 @@ function chooseFolder(id, showList = true) {
   rememberReadingPosition();
   state.detailRead++;
   state.folder = id;
-  state.reviewId = null;
   if (state.view !== 'review') setView('files');
   $('files-view').classList.remove('reading');
   if (showList) workspaceMemory?.setListHidden(false);
@@ -361,9 +365,9 @@ function renderCategories() {
   if (selected && !values.includes(selected)) $('category-filter').add(new Option(`${selected}（暂无笔记）`, selected));
   $('category-filter').value = selected;
 }
-function notesInCurrentFolder() {
+function notesInCurrentFolder(includeDescendants = $('search-descendants').checked) {
   const folders = new Set([state.folder]);
-  if (typeof state.folder === 'number' && $('search-descendants').checked) {
+  if (typeof state.folder === 'number' && includeDescendants) {
     const pending = [state.folder];
     while (pending.length) {
       const parent = pending.pop();
@@ -372,14 +376,24 @@ function notesInCurrentFolder() {
   }
   return state.cards.filter(card => state.folder === 'all' || folders.has(card.chapterId ?? null));
 }
-function filteredNotes() {
+function filteredNotes(candidates = notesInCurrentFolder()) {
   const keyword = $('search-input').value.trim();
   const category = $('category-filter').value;
   const field = $('search-field').value;
-  return notesInCurrentFolder().filter(card => !category || card.category === category)
+  return candidates.filter(card => !category || card.category === category)
     .map(card => ({ card, rank: searchRank({ title: card.question, body: noteText(card) }, keyword, field) }))
     .filter(item => item.rank !== null)
     .sort((a, b) => a.rank - b.rank || a.card.id - b.card.id).map(item => item.card);
+}
+function childNoteCounts(cards) {
+  if (cards.length || typeof state.folder !== 'number' || $('search-descendants').checked || notesInCurrentFolder(false).length) return null;
+  const children = notesInCurrentFolder(true);
+  if (!children.length) return null;
+  return { total: children.length, matching: filteredNotes(children).length };
+}
+function childNoteHint(counts) {
+  const hasFilters = $('category-filter').value || $('search-input').value.trim();
+  return `子文件夹中共有 ${counts.total} 篇笔记。${hasFilters ? `当前条件匹配 ${counts.matching} 篇。` : ''}`;
 }
 function renderSearchControls(cards) {
   const keyword = $('search-input').value.trim();
@@ -569,8 +583,11 @@ function renderNotes() {
     item.append(button); list.append(item);
   }
   $('list-empty').hidden = cards.length > 0;
-  $('empty-title').textContent = hasFilters ? '没有匹配的笔记' : '这里还没有笔记';
-  $('empty-hint').textContent = $('search-input').value.trim() || $('category-filter').value ? '试试其他关键词，或清除筛选。' : '点击“新建笔记”，写下第一个想法。';
+  const children = childNoteCounts(cards);
+  $('empty-title').textContent = children ? '此文件夹没有直属笔记' : hasFilters ? '没有匹配的笔记' : '这里还没有笔记';
+  $('empty-hint').textContent = children ? childNoteHint(children) : hasFilters ? '试试其他关键词，或清除筛选。' : '点击“新建笔记”，写下第一个想法。';
+  $('empty-include-descendants').hidden = !children?.matching;
+  if (children?.matching) $('empty-include-descendants').textContent = `查看子文件夹中的 ${children.matching} 篇笔记`;
   if (state.note) {
     readingSearch.render(state.note, keyword, $('search-field').value);
     if (leavingSearch) readingPane.scrollTop = readingPositions.get(state.note.id) ?? 0;
@@ -582,7 +599,7 @@ function renderNotes() {
     button.classList.toggle('selected', selected);
     button.setAttribute('aria-pressed', String(selected));
   });
-  if (state.view === 'review') renderReview();
+  if (state.view === 'review') renderReview(cards);
   if (focusedId && !focused.isConnected && document.activeElement === document.body) {
     const replacement = list.querySelector(`.note-button[data-id="${focusedId}"]`);
     const target = replacement?.getClientRects().length ? replacement : list.getClientRects().length ? list : $('note-title');
@@ -590,30 +607,82 @@ function renderNotes() {
   }
   workspaceMemory?.remember();
 }
-function renderReview() {
-  const cards = filteredNotes();
-  const index = Math.max(0, cards.findIndex(card => card.id === state.reviewId));
-  const card = cards[index];
-  state.reviewId = card?.id ?? null;
-  const filters = [$('list-heading').textContent, $('category-filter').value, $('search-input').value.trim() ? `关键词：${$('search-input').value.trim()}` : ''].filter(Boolean);
-  $('review-scope').textContent = filters.join(' · ');
-  $('review-progress').textContent = cards.length ? `${index + 1} / ${cards.length} 篇` : '0 篇';
-  $('review-empty').hidden = Boolean(card);
-  $('review-content').hidden = !card;
-  $('review-answer').hidden = true;
-  $('review-reveal').textContent = '展开正文';
-  $('review-reveal').setAttribute('aria-expanded', 'false');
-  $('review-question').textContent = card?.question ?? '';
-  $('review-category').textContent = card?.category ?? '';
+function renderReview(cards = filteredNotes()) {
+  const keyword = $('search-input').value.trim(), category = $('category-filter').value;
+  const includeChildren = typeof state.folder === 'number' && $('search-descendants').checked;
+  const field = $('search-field').value;
+  const ids = cards.map(card => card.id);
+  const scopeKey = JSON.stringify([state.folder, includeChildren, keyword, field, category, ids]);
+  if (reviewScopeKey !== scopeKey) {
+    reviewScopeKey = scopeKey;
+    reviewRound = new ReviewRound(ids);
+    reviewingWeakNotes = false;
+  }
+  const path = state.folder === 'all' ? '全部笔记' : folderPath(state.folder);
+  $('review-scope').textContent = [path, includeChildren && '含子文件夹', category && `分类：${category}`,
+    keyword && `关键词：${keyword}`, field !== 'all' && $('search-field').selectedOptions[0].textContent,
+    reviewingWeakNotes && '只练待巩固'].filter(Boolean).join(' · ');
+  $('review-empty').hidden = ids.length > 0;
+  $('review-content').hidden = !ids.length || reviewRound.complete;
+  $('review-summary').hidden = !reviewRound.complete;
+  if (!ids.length) {
+    const children = childNoteCounts(cards);
+    $('review-empty-hint').textContent = children ? `此文件夹没有直属笔记。${childNoteHint(children)}` : '调整文件夹或筛选条件，选一组想回顾的内容。';
+    $('review-include-descendants').hidden = !children?.matching;
+    if (children?.matching) $('review-include-descendants').textContent = `复习子文件夹中的 ${children.matching} 篇笔记`;
+    return;
+  }
+  if (reviewRound.complete) {
+    const total = reviewRound.ids.length, weak = reviewRound.retryIds.length;
+    $('review-summary-counts').textContent = `已复习 ${total} 篇，记住了 ${total - weak} 篇，待巩固 ${weak} 篇。`;
+    $('review-retry').hidden = !weak;
+    $('review-retry').textContent = `只练待巩固的 ${weak} 篇`;
+    return;
+  }
+  const card = cards.find(item => item.id === reviewRound.currentId);
+  $('review-question').textContent = card.question;
+  $('review-category').textContent = card.category;
+  $('review-progress').textContent = `第 ${reviewRound.index + 1} / ${reviewRound.ids.length} 篇 · 已复习 ${reviewRound.results.size} 篇`;
   if (!renderRichBody($('review-answer'), card, { getNoteTitle: id => state.cards.find(note => note.id === id)?.question ?? null })) $('review-answer').textContent = noteText(card);
-  $('review-previous').disabled = index === 0;
-  $('review-next').disabled = index >= cards.length - 1;
+  renderReviewActions();
+}
+function renderReviewActions() {
+  const { index, ids, revealed, saving, results, currentId } = reviewRound;
+  $('review-previous').disabled = saving || index === 0;
+  $('review-next').disabled = saving || index >= ids.length - 1;
+  $('review-reveal').disabled = saving;
+  $('review-reveal').textContent = revealed ? '收起正文' : '展开正文';
+  $('review-reveal').setAttribute('aria-expanded', String(revealed));
+  $('review-answer').hidden = !revealed;
+  $('review-rating').hidden = !revealed || results.has(currentId);
+  $('review-remembered').disabled = $('review-again').disabled = Boolean(pendingReviewRound);
+  $('review-feedback').textContent = reviewRound.error || (pendingReviewRound ? '正在保存复习记录…'
+    : results.has(currentId) ? `本轮已记录：${results.get(currentId) ? '记住了' : '待巩固'}` : '');
+}
+function focusReview() {
+  $('review-view').scrollTop = 0;
+  $(reviewRound.complete ? 'review-summary-title' : 'review-question').focus({ preventScroll: true });
+}
+async function rateReview(remembered) {
+  if (pendingReviewRound) return;
+  const round = reviewRound;
+  const title = $('review-question').textContent;
+  pendingReviewRound = round;
+  const saving = round.rate(remembered, (id, value) => jsonRequest(`/cards/${id}/reviews`,
+    { ...writeOptions('POST', { remembered: value }), timeoutMs: null }));
+  renderReviewActions();
+  const advanced = await saving;
+  pendingReviewRound = null;
+  if (state.view !== 'review' || round !== reviewRound) {
+    if (round.error) message(`「${title}」的复习记录未保存。${round.error}`, true);
+    if (state.view === 'review') renderReviewActions();
+    return;
+  }
+  if (advanced) { renderReview(); focusReview(); }
+  else renderReviewActions();
 }
 function moveReview(direction) {
-  const cards = filteredNotes();
-  const index = cards.findIndex(card => card.id === state.reviewId);
-  const next = cards[index + direction];
-  if (next) { state.reviewId = next.id; renderReview(); }
+  if (reviewRound.move(direction)) { renderReview(); focusReview(); }
 }
 async function reloadAll(preferredId = state.note?.id ?? null, { revealPreferred = false } = {}) {
   const version = ++state.read;
@@ -1400,7 +1469,6 @@ $('folder-down').addEventListener('click', () => nudgeFolder(1));
 function refreshFilteredSelection() {
   clearTimeout(searchTimer);
   state.detailRead++;
-  state.reviewId = null;
   renderNotes();
 }
 function clearSearchFilters() {
@@ -1418,7 +1486,7 @@ $('filter-form').addEventListener('submit', async event => {
 });
 function scheduleSearch(event) {
   if (searchComposing || event?.isComposing) return;
-  state.detailRead++; state.reviewId = null;
+  state.detailRead++;
   clearTimeout(searchTimer); searchTimer = setTimeout(renderNotes, 120);
 }
 $('search-input').addEventListener('compositionstart', () => { searchComposing = true; clearTimeout(searchTimer); });
@@ -1440,6 +1508,12 @@ $('search-field').addEventListener('change', refreshFilteredSelection);
 $('search-descendants').addEventListener('change', refreshFilteredSelection);
 $('clear-filters').addEventListener('click', clearSearchFilters);
 $('empty-clear-filters').addEventListener('click', clearSearchFilters);
+for (const id of ['empty-include-descendants', 'review-include-descendants']) $(id).addEventListener('click', () => {
+  $('search-descendants').checked = true;
+  refreshFilteredSelection();
+  if (state.view === 'review') focusReview();
+  else $('note-list').querySelector('.note-button')?.focus({ preventScroll: true });
+});
 for (const id of ['search-all', 'empty-search-all']) $(id).addEventListener('click', () => {
   clearTimeout(searchTimer); chooseFolder('all'); $('search-input').focus({ preventScroll: true });
 });
@@ -1447,15 +1521,33 @@ $('files-tab').addEventListener('click', () => setView('files'));
 $('graph-tab').addEventListener('click', () => setView('graph'));
 $('review-tab').addEventListener('click', () => setView('review'));
 $('review-reveal').addEventListener('click', () => {
-  const hidden = !$('review-answer').hidden;
-  $('review-answer').hidden = hidden;
-  $('review-reveal').textContent = hidden ? '展开正文' : '收起正文';
-  $('review-reveal').setAttribute('aria-expanded', String(!hidden));
+  if (reviewRound.saving) return;
+  reviewRound.revealed = !reviewRound.revealed;
+  renderReviewActions();
+});
+$('review-remembered').addEventListener('click', () => rateReview(true));
+$('review-again').addEventListener('click', () => rateReview(false));
+$('review-retry').addEventListener('click', () => {
+  reviewRound = new ReviewRound(reviewRound.retryIds);
+  reviewingWeakNotes = true;
+  renderReview(); focusReview();
+});
+$('review-restart').addEventListener('click', () => {
+  reviewScopeKey = '';
+  renderReview(); focusReview();
 });
 $('review-previous').addEventListener('click', () => moveReview(-1));
 $('review-next').addEventListener('click', () => moveReview(1));
-$('review-open').addEventListener('click', () => { if (state.reviewId) { setView('files'); selectNote(state.reviewId); } });
-$('review-back-filters').addEventListener('click', () => setView('files'));
+$('review-open').addEventListener('click', () => {
+  if (reviewRound.currentId) { setView('files'); selectNote(reviewRound.currentId); }
+});
+for (const id of ['review-back-filters', 'review-empty-adjust']) $(id).addEventListener('click', () => {
+  setView('files');
+  $('files-view').classList.remove('reading');
+  workspaceMemory?.setListHidden(false);
+  document.querySelector('.filter-options').open = true;
+  $('search-input').focus();
+});
 $('back-to-list').addEventListener('click', () => { rememberReadingPosition(); $('files-view').classList.remove('reading'); });
 $('note-title').addEventListener('keydown', event => {
   if (event.key === 'Tab' && !event.shiftKey) {
@@ -1500,7 +1592,7 @@ window.addEventListener('beforeunload', event => {
   workspaceMemory?.remember();
   if (hasUnsavedChanges()) { event.preventDefault(); event.returnValue = ''; }
 });
-function hasUnsavedChanges() { return state.busy || bodyEditor.isUploading() || editorDirty() || folderDirty() || Boolean(graph.hasUnsavedChanges?.()); }
+function hasUnsavedChanges() { return state.busy || Boolean(pendingReviewRound) || bodyEditor.isUploading() || editorDirty() || folderDirty() || Boolean(graph.hasUnsavedChanges?.()); }
 window.workspace = { reload: reloadAll, selectNote, openEditor, chooseFolder, setView, hasUnsavedChanges, openReadingExport: () => readingExport.open(), openReadingImport: () => readingImport.open() };
 const sidebarNav = document.querySelector('.sidebar-nav');
 new ResizeObserver(() => {

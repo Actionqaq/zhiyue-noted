@@ -11,10 +11,27 @@
 .reading-export-hint { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.8; }
 .reading-export-message { margin: 14px 0 0; color: var(--muted); font-size: 12px; line-height: 1.8; overflow-wrap: anywhere; }
 .reading-export-message.error { color: var(--error-ink); }
+#settings-action-status { overflow-wrap: anywhere; }
+#settings-action-status.error { color: var(--error-ink); }
 .reading-export-dialog .dialog-actions { flex: none; flex-wrap: wrap; margin: 0; padding: 14px 24px; border-top: 1px solid var(--line); }
 @media (max-width: 780px) {
+  .header-actions > #settings-button { display: inline-block; padding: 8px 6px; font-size: 11px; }
   .reading-export-trigger { padding: 8px 9px; }
   .reading-export-dialog .dialog-heading { padding: 16px 20px 12px; }
   .reading-export-content { padding: 14px 20px; }
   .reading-export-dialog .dialog-actions { padding: 12px 20px; }
+}
+@media (max-width: 720px) {
+  .app-header {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    grid-template-areas: "panes brand views" "actions actions actions";
+    height: auto;
+    gap: 6px 10px;
+    padding: 8px 12px;
+  }
+  .app-header .pane-controls { grid-area: panes; }
+  .app-header .brand { grid-area: brand; }
+  .app-header .view-tabs { grid-area: views; }
+  .app-header .header-actions { grid-area: actions; flex-wrap: wrap; }
 }

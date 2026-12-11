@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
-using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -69,6 +68,7 @@ namespace StudyReviewDesktop
         private bool checkingClose;
         private bool darkTheme;
         private bool exportingReading;
+        private bool backingUp;
         private bool previewingImport;
         private bool committingImport;
         private string readingImportToken;
@@ -79,19 +79,18 @@ namespace StudyReviewDesktop
             this.directory = Path.GetFullPath(directory);
             this.debugPort = debugPort;
             store = new FileStore(this.directory);
-            Text = "学习复习助手";
+            Text = "知页";
+            WindowFrame.Bind(this, () => darkTheme);
             ClientSize = new Size(1360, 900);
             MinimumSize = new Size(800, 580);
             StartPosition = FormStartPosition.CenterScreen;
-            BackColor = Color.FromArgb(249, 249, 247);
             applicationIcon = LoadApplicationIcon();
             Icon = applicationIcon;
             view.Dock = DockStyle.Fill;
-            view.DefaultBackgroundColor = BackColor;
             Controls.Add(view);
             var file = new ToolStripMenuItem("文件");
             file.DropDownItems.Add("打开数据文件夹", null, (sender, e) => Process.Start(new ProcessStartInfo(this.directory) { UseShellExecute = true }));
-            file.DropDownItems.Add("备份知识库…", null, async (sender, e) => await Backup());
+            file.DropDownItems.Add("备份知识库…", null, (sender, e) => StartBackup(null));
             file.DropDownItems.Add("导出阅读版…", null, async (sender, e) => {
                 if (!checkingClose && view.CoreWebView2 != null)
                     await view.CoreWebView2.ExecuteScriptAsync("window.workspace?.openReadingExport?.()");
@@ -105,6 +104,8 @@ namespace StudyReviewDesktop
             menu.Items.Add(file);
             Controls.Add(menu);
             MainMenuStrip = menu;
+            ApplyTheme(darkTheme);
+            SystemColorsChanged += (sender, e) => ApplyTheme(darkTheme);
             Shown += async (sender, e) => await Initialize();
             FormClosing += async (sender, e) =>
             {
@@ -236,6 +237,7 @@ namespace StudyReviewDesktop
                 string path = message.ContainsKey("path") ? message["path"] as string : null;
                 object body = message.ContainsKey("body") ? message["body"] : null;
                 if (method == null || path == null) { Reply(id, 400, new { message = "请求内容无效" }); return; }
+                if (method == "POST" && path == "/backup") { StartBackup(id); return; }
                 if (method == "POST" && path == "/import-reading/preview")
                 {
                     if (previewingImport || committingImport) { Reply(id, 409, new { message = "已有导入操作正在进行，请完成后再试。" }); return; }
@@ -308,41 +310,35 @@ namespace StudyReviewDesktop
         {
             if (IsDisposed || Disposing || view.IsDisposed) return;
             darkTheme = dark;
-            BackColor = dark ? Color.FromArgb(27, 33, 30) : Color.FromArgb(249, 249, 247);
+            bool system = SystemInformation.HighContrast;
+            BackColor = system ? SystemColors.Window : WindowFrame.Surface(dark);
             view.DefaultBackgroundColor = BackColor;
-            menu.BackColor = dark ? Color.FromArgb(32, 40, 37) : SystemColors.Control;
-            menu.ForeColor = dark ? Color.FromArgb(232, 239, 235) : SystemColors.ControlText;
-            menu.Renderer = dark ? new ToolStripProfessionalRenderer(new DarkMenuColors()) : new ToolStripProfessionalRenderer();
+            menu.BackColor = system ? SystemColors.Menu : WindowFrame.Surface(dark);
+            menu.ForeColor = system ? SystemColors.MenuText : WindowFrame.TextColor(dark);
+            menu.Renderer = system ? (ToolStripRenderer)new ToolStripSystemRenderer() : new ToolStripProfessionalRenderer(new MenuColors(dark));
             foreach (ToolStripMenuItem item in menu.Items)
             {
                 item.ForeColor = menu.ForeColor;
+                item.DropDown.Renderer = menu.Renderer;
                 item.DropDown.BackColor = menu.BackColor;
                 item.DropDown.ForeColor = menu.ForeColor;
                 foreach (ToolStripItem child in item.DropDownItems) child.ForeColor = menu.ForeColor;
             }
-            if (IsHandleCreated)
-            {
-                int enabled = dark ? 1 : 0;
-                // DWMWA_USE_IMMERSIVE_DARK_MODE uses a Win32 BOOL; an unsupported HRESULT is harmless.
-                // https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/ne-dwmapi-dwmwindowattribute
-                const int useImmersiveDarkMode = 20;
-                try { DwmSetWindowAttribute(Handle, useImmersiveDarkMode, ref enabled, sizeof(int)); }
-                catch (DllNotFoundException) { }
-                catch (EntryPointNotFoundException) { }
-            }
+            WindowFrame.Apply(this, dark, ActiveForm == this);
             menu.Invalidate(true);
         }
 
-        [DllImport("dwmapi.dll")]
-        private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
-
-        private sealed class DarkMenuColors : ProfessionalColorTable
+        private sealed class MenuColors : ProfessionalColorTable
         {
-            private readonly Color background = Color.FromArgb(32, 40, 37);
-            private readonly Color hover = Color.FromArgb(53, 72, 63);
-            private readonly Color border = Color.FromArgb(79, 99, 89);
+            private readonly Color background, hover, border;
 
-            public DarkMenuColors() { UseSystemColors = false; }
+            public MenuColors(bool dark)
+            {
+                UseSystemColors = false;
+                background = WindowFrame.Surface(dark);
+                hover = dark ? Color.FromArgb(53, 72, 63) : Color.FromArgb(210, 229, 214);
+                border = WindowFrame.Outline(dark);
+            }
             public override Color MenuStripGradientBegin => background;
             public override Color MenuStripGradientEnd => background;
             public override Color ToolStripDropDownBackground => background;
@@ -423,33 +419,80 @@ namespace StudyReviewDesktop
             finally { exportingReading = false; }
         }
 
-        private async Task Backup()
+        private void StartBackup(object id)
         {
-            using (var dialog = new FolderBrowserDialog { Description = "选择备份保存位置，将创建一个带时间的独立备份文件夹。" })
+            if (backingUp)
             {
-                if (dialog.ShowDialog(this) != DialogResult.OK) return;
-                string target = Path.Combine(dialog.SelectedPath, "StudyReview-backup-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
-                if (Path.GetFullPath(target).StartsWith(directory.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase))
+                if (id != null) Reply(id, 409, new { message = "正在备份知识库，请等待备份完成。" });
+                return;
+            }
+            backingUp = true;
+            try { BeginInvoke(new Action(async () => await Backup(id))); }
+            catch { backingUp = false; throw; }
+        }
+
+        private async Task Backup(object id)
+        {
+            try
+            {
+                if (checkingClose || mayClose || IsDisposed) throw new InvalidOperationException("窗口正在关闭。");
+                string parent;
+                using (var dialog = new FolderBrowserDialog { Description = "选择保存位置，知页将在这里创建整库备份文件夹。" })
                 {
-                    AppDialog.Show(this, "请选择知识库以外的文件夹保存备份。", "选择备份位置", darkTheme); return;
+                    if (dialog.ShowDialog(this) != DialogResult.OK)
+                    {
+                        if (id != null) Reply(id, 200, new { cancelled = true });
+                        return;
+                    }
+                    parent = dialog.SelectedPath;
                 }
                 await writes.WaitAsync();
+                string target;
                 try
                 {
-                    Directory.CreateDirectory(target);
-                    foreach (string name in new[] { "workspace.json", "workspace.json.bak", "editor-draft.json" })
-                        if (File.Exists(Path.Combine(directory, name))) File.Copy(Path.Combine(directory, name), Path.Combine(target, name));
-                    string assets = Path.Combine(directory, "assets");
-                    if (Directory.Exists(assets))
-                    {
-                        Directory.CreateDirectory(Path.Combine(target, "assets"));
-                        foreach (string image in Directory.GetFiles(assets)) File.Copy(image, Path.Combine(target, "assets", Path.GetFileName(image)));
-                    }
-                    AppDialog.Show(this, "备份已保存到：\n" + target, "备份完成", darkTheme);
+                    if (checkingClose || mayClose || IsDisposed) throw new InvalidOperationException("窗口正在关闭。");
+                    target = await Task.Run(() => CopyBackup(directory, parent));
                 }
-                catch (Exception error) { AppDialog.Show(this, "备份未完成：" + error.Message, "备份未完成", darkTheme); }
                 finally { writes.Release(); }
+                if (id != null) Reply(id, 200, new { cancelled = false, directory = target });
+                else if (!IsDisposed && !checkingClose) AppDialog.Show(this, "备份已保存到：\n" + target, "备份完成", darkTheme);
             }
+            catch (Exception error)
+            {
+                string message = "备份未完成：" + error.Message;
+                if (id != null) Reply(id, 500, new { message });
+                else if (!IsDisposed && !checkingClose) AppDialog.Show(this, message, "备份未完成", darkTheme);
+            }
+            finally { backingUp = false; }
+        }
+
+        internal static string CopyBackup(string source, string parent)
+        {
+            string sourcePrefix = Path.GetFullPath(source).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            string parentPrefix = Path.GetFullPath(parent).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            if (parentPrefix.StartsWith(sourcePrefix, StringComparison.OrdinalIgnoreCase))
+                throw new IOException("请选择知识库以外的文件夹保存备份。");
+            string stage = Path.Combine(parent, ".zhiyue-" + Guid.NewGuid().ToString("N") + ".tmp");
+            Directory.CreateDirectory(stage);
+            try
+            {
+                foreach (string name in new[] { "workspace.json", "workspace.json.bak", "editor-draft.json" })
+                {
+                    string original = Path.Combine(source, name);
+                    if (File.Exists(original)) File.Copy(original, Path.Combine(stage, name));
+                }
+                string assets = Path.Combine(stage, "assets");
+                Directory.CreateDirectory(assets);
+                foreach (string image in Directory.EnumerateFiles(Path.Combine(source, "assets")))
+                    File.Copy(image, Path.Combine(assets, Path.GetFileName(image)));
+
+                string stem = Path.Combine(parent, "知页备份-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
+                string target = stem;
+                for (int i = 2; Directory.Exists(target) || File.Exists(target); i++) target = stem + "-" + i;
+                Directory.Move(stage, target);
+                return target;
+            }
+            finally { if (Directory.Exists(stage)) Directory.Delete(stage, true); }
         }
 
         protected override void OnFormClosed(FormClosedEventArgs e)

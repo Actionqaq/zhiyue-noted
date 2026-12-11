@@ -1,7 +1,6 @@
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
-using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace StudyReviewDesktop
@@ -9,14 +8,13 @@ namespace StudyReviewDesktop
     // Shared by browser confirmations and native application notices.
     internal sealed class AppDialog : Form
     {
-        private readonly bool dark;
         private readonly TextBox input;
 
         internal string InputText => input?.Text ?? "";
 
         internal AppDialog(string title, string message, bool dark, bool canCancel, string acceptText = "确定", string defaultText = null)
         {
-            this.dark = dark;
+            WindowFrame.Bind(this, () => dark);
             Text = title + " · 知页";
             Font = new Font("Microsoft YaHei UI", 10F);
             AutoScaleMode = AutoScaleMode.Dpi;
@@ -104,18 +102,6 @@ namespace StudyReviewDesktop
                 return owner == null ? dialog.ShowDialog() : dialog.ShowDialog(owner);
             }
         }
-
-        protected override void OnHandleCreated(EventArgs e)
-        {
-            base.OnHandleCreated(e);
-            int enabled = dark ? 1 : 0;
-            try { DwmSetWindowAttribute(Handle, 20, ref enabled, sizeof(int)); }
-            catch (DllNotFoundException) { }
-            catch (EntryPointNotFoundException) { }
-        }
-
-        [DllImport("dwmapi.dll")]
-        private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
 
         private sealed class ThemeButton : Button
         {

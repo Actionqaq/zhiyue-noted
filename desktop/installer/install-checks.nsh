@@ -1,20 +1,66 @@
 ﻿!include LogicLib.nsh
 
 Var ApprovedDir
+Var ApprovedVersion
+Var RegisteredDir
+Var ProbePath
+Var DetectedVersion
+Var VersionStatus
+
+Function ReadInstalledVersion
+  InitPluginsDir
+  File /oname=$PLUGINSDIR\installed-version.ps1 "${__FILEDIR__}\installed-version.ps1"
+  nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\installed-version.ps1" -Executable "$ProbePath\StudyReview.exe" -Target "${VERSION}"'
+  Pop $VersionStatus
+  Pop $DetectedVersion
+FunctionEnd
 
 ; Called both when leaving the directory page and immediately before copying files.
 Function CheckInstallDirectory
+  ; Choosing another folder still changes the shared uninstall registration.
+  StrCmp $RegisteredDir "" check_destination
+  StrCmp $RegisteredDir $INSTDIR check_destination
+  IfFileExists "$RegisteredDir\StudyReview.exe" 0 check_destination
+  StrCpy $ProbePath $RegisteredDir
+  Call ReadInstalledVersion
+  StrCmp $VersionStatus "11" newer
+check_destination:
   IfFileExists "$INSTDIR\StudyReview.exe" existing fresh
 existing:
-  StrCmp $ApprovedDir $INSTDIR check_lock
+  StrCpy $ProbePath $INSTDIR
+  Call ReadInstalledVersion
+  StrCmp $VersionStatus "11" newer
+  StrCmp $VersionStatus "10" same_version
+  StrCmp $VersionStatus "0" upgrade_version
+  IfSilent +2
+    MessageBox MB_OK|MB_ICONEXCLAMATION "无法识别所选目录中的程序版本，已停止覆盖。请选择空文件夹安装知页 v${VERSION}。新安装会沿用原来的本地笔记。"
+  SetErrorLevel 1
+  Abort
+newer:
+  IfSilent +2
+    MessageBox MB_OK|MB_ICONSTOP "已有知页 v$DetectedVersion，高于本安装包 v${VERSION}，已停止安装。请使用相同或更高版本的安装包。"
+  SetErrorLevel 1
+  Abort
+same_version:
+  StrCpy $0 "是否重新安装知页 v$DetectedVersion？"
+  Goto check_approval
+upgrade_version:
+  StrCpy $0 "是否更新知页 v$DetectedVersion → v${VERSION}？"
+  StrCmp $DetectedVersion "20261022-095356" 0 check_approval
+    StrCpy $0 "是否更新知页预览版（20261022-095356）→ v${VERSION}？"
+check_approval:
+  StrCmp $ApprovedDir $INSTDIR 0 ask_update
+  StrCmp $ApprovedVersion $DetectedVersion check_lock
+ask_update:
   IfSilent refuse_update
   MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 \
-    "此位置已有知页。是否更新程序文件？$\r$\n$\r$\n笔记和图片保留在原数据目录，安装包不会删除或替换它们。$\r$\n选择“否”将停止本次安装。" IDYES approved
+    "$0$\r$\n$\r$\n笔记和图片保留在原数据目录。选择“否”将取消此次更新。" IDYES approved
 refuse_update:
   SetErrorLevel 1602
   Abort
 approved:
   StrCpy $ApprovedDir $INSTDIR
+  StrCpy $ApprovedVersion $DetectedVersion
 check_lock:
   ; Opening with no sharing detects a running/locked executable without stopping it.
   System::Call 'kernel32::CreateFileW(w "$INSTDIR\StudyReview.exe", i 0x80000000, i 0, p 0, i 3, i 0, p 0) p.r0'

@@ -10,24 +10,26 @@ SetCompressor /SOLID lzma
 !include install-identity.nsh
 
 !ifndef PAYLOAD
-  !error "Pass /DPAYLOAD, /DOUTPUT, /DRELEASE and /DVERSION from build-installer.ps1"
+  !error "Pass the payload lists, /DOUTPUT and /DVERSION from build-installer.ps1"
 !endif
 
-Name "知页"
+Name "知页 v${VERSION}"
 OutFile "${OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\Zhiyue"
 RequestExecutionLevel user
 Icon "..\Assets\zhiyue.ico"
 UninstallIcon "..\Assets\zhiyue.ico"
-VIProductVersion "${VERSION}"
-VIAddVersionKey /LANG=2052 "ProductName" "知页安装程序"
+VIProductVersion "${VERSION}.0"
+VIAddVersionKey /LANG=2052 "ProductName" "知页"
+VIAddVersionKey /LANG=2052 "ProductVersion" "${VERSION}"
+VIAddVersionKey /LANG=2052 "CompanyName" "Actionqaq"
 VIAddVersionKey /LANG=2052 "FileDescription" "知页 Windows x64 安装程序"
-VIAddVersionKey /LANG=2052 "FileVersion" "${VERSION}"
+VIAddVersionKey /LANG=2052 "FileVersion" "${VERSION}.0"
 VIAddVersionKey /LANG=2052 "LegalCopyright" "Actionqaq"
 
 !define APPKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Zhiyue"
 !define MUI_ABORTWARNING
-!define MUI_WELCOMEPAGE_TITLE "安装知页"
+!define MUI_WELCOMEPAGE_TITLE "安装知页 v${VERSION}"
 !define MUI_WELCOMEPAGE_TEXT "将知页安装到当前用户的程序目录。$\r$\n$\r$\n安装前会逐项检测 .NET Framework 4.8 和 WebView2；已有且满足要求的依赖直接跳过，缺失时先征求许可再联网安装。$\r$\n$\r$\n笔记和图片保存在独立的数据目录，更新与卸载均不清理这些数据。"
 !insertmacro MUI_PAGE_WELCOME
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE CheckInstallLocation
@@ -44,7 +46,6 @@ Var RuntimeCode
 Var SilentArgument
 
 Function CheckInstallLocation
-  Call CheckInstallDirectory
   !include "${VALIDATE_INSTALL_INCLUDE}"
   Push "$INSTDIR\zhiyue-install.ini"
   Call CheckPayloadPath
@@ -54,6 +55,7 @@ Function CheckInstallLocation
   Call CheckPayloadPath
   Push "$SMPROGRAMS\知页\卸载知页.lnk"
   Call CheckPayloadPath
+  Call CheckInstallDirectory
 FunctionEnd
 
 Function .onInit
@@ -66,9 +68,9 @@ Function .onInit
   Call AcquireSetupLock
   SetRegView 64
   SetShellVarContext current
-  ReadRegStr $0 HKCU "${APPKEY}" "InstallLocation"
-  ${If} $0 != ""
-    StrCpy $INSTDIR $0
+  ReadRegStr $RegisteredDir HKCU "${APPKEY}" "InstallLocation"
+  ${If} $RegisteredDir != ""
+    StrCpy $INSTDIR $RegisteredDir
   ${EndIf}
 FunctionEnd
 
@@ -112,7 +114,7 @@ Section "知页" MainSection
   CreateShortcut "$SMPROGRAMS\知页\知页.lnk" "$INSTDIR\StudyReview.exe"
   CreateShortcut "$SMPROGRAMS\知页\卸载知页.lnk" "$INSTDIR\Uninstall.exe"
   WriteRegStr HKCU "${APPKEY}" "DisplayName" "知页"
-  WriteRegStr HKCU "${APPKEY}" "DisplayVersion" "${RELEASE}"
+  WriteRegStr HKCU "${APPKEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${APPKEY}" "Publisher" "Actionqaq"
   WriteRegStr HKCU "${APPKEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${APPKEY}" "DisplayIcon" "$INSTDIR\StudyReview.exe"

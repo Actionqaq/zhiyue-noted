@@ -365,6 +365,17 @@ input::placeholder, textarea::placeholder { color: var(--placeholder); opacity: 
 .review-empty { padding: 64px 0; text-align: center; }
 .review-empty h2 { font-size: 20px; font-weight: 400; line-height: 1.6; margin: 18px 0 12px; color: var(--ink); }
 .review-empty p { margin: 0; }
+.review-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 20px; }
+.review-empty .review-actions { justify-content: center; }
+.review-summary { padding-top: 32px; }
+.review-summary h2 { margin: 0 0 12px; font-size: 24px; font-weight: 600; }
+#review-feedback:empty, #settings-action-status:empty { display: none; }
+.settings-action { margin-top: 18px; }
+.settings-action p { margin: 6px 0 0; }
+.settings-migration { color: var(--muted); font-size: 12px; margin-top: 16px; }
+.settings-migration summary { cursor: pointer; }
+.settings-migration ol { padding-left: 20px; }
+.settings-migration li + li { margin-top: 6px; }
 @media (max-width: 1080px) {
   .review-document { padding: 36px 34px 54px; }
 }

@@ -7,10 +7,11 @@ $ErrorActionPreference = 'Stop'
 $repository = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 $releaseRoot = (Resolve-Path -LiteralPath $ReleaseDirectory).Path
 $releaseName = Split-Path $releaseRoot -Leaf
-if ($releaseName -notmatch '^StudyReview-Windows-x64-(\d{8}-\d{6})$') {
-    throw 'Use a timestamped portable release directory.'
+if ($releaseName -notmatch '^Zhiyue-Portable-Windows-x64-v(\d+\.\d+\.\d+)$') {
+    throw 'Use a versioned portable release directory.'
 }
-$generated = Join-Path $repository ('output\installer-' + $Matches[1])
+$version = $Matches[1]
+$generated = Join-Path $repository ('output\installer-' + (Split-Path (Split-Path $releaseRoot -Parent) -Leaf) + '-v' + $version)
 $payloadInclude = Join-Path $generated 'payload.nsh'
 $removeInclude = Join-Path $generated 'remove.nsh'
 $validateInstall = Join-Path $generated 'validate-install.nsh'
@@ -118,7 +119,7 @@ $previousTmp = $env:TMP
 try {
     $env:TEMP = $temporary
     $env:TMP = $temporary
-    & $compiler /V2 "/DDIRECTORY_CHECKS=$(Join-Path $PSScriptRoot '..\installer\install-checks.nsh')" "/DFILE_CHECKS=$(Join-Path $PSScriptRoot '..\installer\file-checks.nsh')" "/DIDENTITY_CHECKS=$(Join-Path $PSScriptRoot '..\installer\install-identity.nsh')" "/DPREREQUISITES=$prerequisites" "/DPAYLOAD_INCLUDE=$payloadInclude" "/DREMOVE_INCLUDE=$removeInclude" "/DVALIDATE_INSTALL_INCLUDE=$validateInstall" "/DVALIDATE_REMOVE_INCLUDE=$validateRemove" "/DTEST_INSTALL=$installRoot" "/DTEST_OUTPUT=$harness" $harnessSource
+    & $compiler /V2 "/DVERSION=$version" "/DDIRECTORY_CHECKS=$(Join-Path $PSScriptRoot '..\installer\install-checks.nsh')" "/DFILE_CHECKS=$(Join-Path $PSScriptRoot '..\installer\file-checks.nsh')" "/DIDENTITY_CHECKS=$(Join-Path $PSScriptRoot '..\installer\install-identity.nsh')" "/DPREREQUISITES=$prerequisites" "/DPAYLOAD_INCLUDE=$payloadInclude" "/DREMOVE_INCLUDE=$removeInclude" "/DVALIDATE_INSTALL_INCLUDE=$validateInstall" "/DVALIDATE_REMOVE_INCLUDE=$validateRemove" "/DTEST_INSTALL=$installRoot" "/DTEST_OUTPUT=$harness" $harnessSource
     if ($LASTEXITCODE -ne 0) { throw "NSIS payload harness compilation failed: $LASTEXITCODE" }
 } finally {
     $env:TEMP = $previousTemp

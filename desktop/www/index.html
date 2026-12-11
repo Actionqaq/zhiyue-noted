@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https://assets.study.local data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
-  <title>知页 · 学习复习助手</title>
+  <title>知页</title>
   <link rel="icon" type="image/png" href="zhiyue-icon.png">
   <script src="theme.js"></script>
   <link rel="stylesheet" href="workspace.css">
@@ -74,7 +74,7 @@
         </form>
         <p class="list-context" id="list-context" role="status" aria-live="polite">所有值得留下的想法。</p>
         <ul id="note-list" class="note-list" tabindex="-1" aria-label="笔记列表"></ul>
-        <div id="list-empty" class="list-empty" hidden><span aria-hidden="true">✧</span><p id="empty-title">这里还没有笔记</p><small id="empty-hint">点击“新建笔记”，写下第一个想法。</small><div class="empty-search-actions"><button id="empty-search-all" class="secondary-button" type="button" hidden>在全部笔记中搜索</button><button id="empty-clear-filters" class="quiet-button" type="button" hidden>清除搜索条件</button></div></div>
+        <div id="list-empty" class="list-empty" hidden><span aria-hidden="true">✧</span><p id="empty-title">这里还没有笔记</p><small id="empty-hint">点击“新建笔记”，写下第一个想法。</small><div class="empty-search-actions"><button id="empty-include-descendants" class="secondary-button" type="button" hidden>查看子文件夹中的笔记</button><button id="empty-search-all" class="quiet-button" type="button" hidden>在全部笔记中搜索</button><button id="empty-clear-filters" class="quiet-button" type="button" hidden>清除搜索条件</button></div></div>
       </section>
 
       <section class="reading-pane" aria-label="笔记正文" tabindex="-1">
@@ -102,12 +102,21 @@
           <p class="muted">先回想，再展开正文核对。范围沿用当前文件夹和列表筛选。</p>
         </header>
         <div class="review-scope-bar"><span id="review-scope" class="muted"></span><button id="review-back-filters" class="quiet-button" type="button">调整范围</button></div>
-        <div id="review-empty" class="review-empty" hidden><span class="empty-mark" aria-hidden="true">知</span><h2>这里还没有可复习的笔记</h2><p class="muted">调整文件夹或筛选条件，选一组想回顾的内容。</p></div>
+        <div id="review-empty" class="review-empty" hidden><h2>当前范围没有可复习的笔记</h2><p id="review-empty-hint" class="muted">调整文件夹或筛选条件，选一组想回顾的内容。</p>
+          <div class="review-actions"><button id="review-include-descendants" class="primary-button" type="button" hidden>复习子文件夹中的笔记</button><button id="review-empty-adjust" class="secondary-button" type="button">调整复习范围</button></div>
+        </div>
+        <section id="review-summary" class="review-summary" aria-labelledby="review-summary-title" hidden>
+          <h2 id="review-summary-title" tabindex="-1">本轮复习完成</h2>
+          <p id="review-summary-counts" class="muted"></p>
+          <div class="review-actions"><button id="review-retry" class="primary-button" type="button">只练待巩固的笔记</button><button id="review-restart" class="secondary-button" type="button">重新复习当前范围</button></div>
+        </section>
         <article id="review-content" class="review-session" hidden>
           <div class="review-session-meta"><span id="review-category" class="document-category"></span><span id="review-progress" class="muted" role="status" aria-live="polite"></span></div>
-          <h2 id="review-question" class="review-question"></h2>
+          <h2 id="review-question" class="review-question" tabindex="-1"></h2>
           <button id="review-reveal" class="primary-button" type="button" aria-controls="review-answer" aria-expanded="false">展开正文</button>
           <div id="review-answer" class="review-answer" role="region" aria-labelledby="review-question" hidden></div>
+          <div id="review-rating" class="review-actions" hidden><button id="review-remembered" class="primary-button" type="button">记住了</button><button id="review-again" class="secondary-button" type="button">再看一次</button></div>
+          <p id="review-feedback" class="muted" role="status"></p>
           <footer class="review-navigation"><div class="review-step-buttons"><button id="review-previous" class="secondary-button" type="button">← 上一篇</button><button id="review-next" class="secondary-button" type="button">下一篇 →</button></div><button id="review-open" class="quiet-button" type="button">打开原笔记 ↗</button></footer>
         </article>
       </div>
@@ -128,7 +137,17 @@
   </dialog>
 
   <dialog id="folder-dialog" class="small-dialog" aria-labelledby="folder-heading"><form id="folder-form"><div class="dialog-heading"><h2 id="folder-heading">新建文件夹</h2><button id="close-folder" class="icon-button" type="button" aria-label="取消新建文件夹">×</button></div><p id="folder-location" class="muted"></p><label class="sr-only" for="folder-name">文件夹名称</label><input id="folder-name" maxlength="100" placeholder="文件夹名称" required autocomplete="off"><p id="folder-message" class="form-message" role="status"></p><div class="dialog-actions"><button id="cancel-folder" class="quiet-button" type="button">取消</button><button id="save-folder" class="primary-button" type="submit">创建文件夹</button></div></form></dialog>
-  <dialog id="settings-dialog" class="small-dialog" aria-labelledby="settings-heading"><div class="dialog-heading"><h2 id="settings-heading">你的本地知识库</h2><button id="close-settings" class="icon-button" type="button" aria-label="关闭存储信息">×</button></div><p class="muted">笔记、关系和封面保存在这台电脑上。</p><p class="eyebrow">数据所在位置</p><p id="data-directory" class="data-directory">正在读取…</p><p class="muted">从窗口顶部“文件 → 备份知识库”保存一份备份。也可以退出应用后，复制整个数据文件夹。</p></dialog>
+  <dialog id="settings-dialog" class="small-dialog" aria-labelledby="settings-heading">
+    <div class="dialog-heading"><h2 id="settings-heading">你的本地知识库</h2><button id="close-settings" class="icon-button" type="button" aria-label="关闭存储信息">×</button></div>
+    <p class="eyebrow">本机数据目录</p><p id="data-directory" class="data-directory">正在读取…</p>
+    <div class="settings-action"><button id="settings-export-reading" class="secondary-button" type="button" aria-describedby="settings-export-hint">发给别人阅读</button>
+      <p id="settings-export-hint" class="muted">选择要分享的笔记，导出为可用浏览器打开的 HTML。复习记录、草稿和画布位置仅随整库备份保存。</p></div>
+    <div class="settings-action"><button id="settings-backup" class="secondary-button" type="button" aria-describedby="settings-backup-hint">备份或换电脑</button>
+      <p id="settings-backup-hint" class="muted">选择数据目录以外的位置，保存整个知识库，包括笔记、图片、关联、复习记录和草稿。</p></div>
+    <details class="settings-migration"><summary>怎样在新电脑恢复备份？</summary>
+      <ol class="muted"><li>把生成的整个备份文件夹复制到新电脑。</li><li>在新电脑打开知页，从“本地保存”查看数据目录，然后退出知页。</li><li>把原数据目录改名留作备份，并在原位置新建同名空目录。</li><li>把备份文件夹内的全部内容复制到新建的空目录。重新打开知页，核对笔记、复习记录和图片。</li></ol></details>
+    <p id="settings-action-status" class="form-message" role="status" aria-live="polite"></p>
+  </dialog>
   <dialog id="move-dialog" class="small-dialog" aria-labelledby="move-heading">
     <form id="move-form">
       <div class="dialog-heading"><h2 id="move-heading">移动笔记</h2><button id="close-move" class="icon-button" type="button" aria-label="取消移动">×</button></div>
