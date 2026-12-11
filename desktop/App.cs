@@ -19,11 +19,28 @@ namespace StudyReviewDesktop
         [STAThread]
         private static int Main(string[] args)
         {
+            string directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "StudyReviewAssistant", "workspace");
+            if (args.Length > 0 && args[0] == "--mcp")
+            {
+                try
+                {
+                    if (args.Length == 3 && args[1] == "--data-dir" && !string.IsNullOrWhiteSpace(args[2]))
+                        directory = Path.GetFullPath(args[2]);
+                    else if (args.Length != 1)
+                        throw new ArgumentException("用法：StudyReview.exe --mcp [--data-dir 文件夹]");
+                    return AiMcp.Run(directory);
+                }
+                catch (Exception error)
+                {
+                    using (var writer = new StreamWriter(Console.OpenStandardError(), new UTF8Encoding(false)))
+                        writer.WriteLine(error.Message);
+                    return 1;
+                }
+            }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             try
             {
-                string directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "StudyReviewAssistant", "workspace");
                 int debugPort = 0;
                 for (int i = 0; i < args.Length; i++)
                 {
@@ -103,6 +120,7 @@ namespace StudyReviewDesktop
             file.DropDownItems.Add(new ToolStripSeparator());
             file.DropDownItems.Add("退出", null, (sender, e) => Close());
             menu.Items.Add(file);
+            menu.Items.Add(CreateAiMenu());
             var help = new ToolStripMenuItem("帮助");
             help.DropDownItems.Add("检查更新…", null, (sender, e) =>
             {
@@ -149,6 +167,121 @@ namespace StudyReviewDesktop
                     if (!IsDisposed && !mayClose) { view.Enabled = true; menu.Enabled = true; }
                 }
             };
+        }
+
+        private ToolStripMenuItem CreateAiMenu()
+        {
+            var ai = new ToolStripMenuItem("外部 AI");
+            var toggle = new ToolStripMenuItem("开启当前知识库接入…");
+            ai.DropDownOpening += (sender, e) =>
+            {
+                try { toggle.Text = AiWorkspace.IsEnabled(directory) ? "关闭当前知识库接入" : "开启当前知识库接入…"; }
+                catch { toggle.Text = "设置当前知识库接入…"; }
+            };
+            toggle.Click += (sender, e) => RunAiMenuAction(() =>
+            {
+                bool enabled = AiWorkspace.IsEnabled(directory);
+                if (!enabled && AppDialog.Show(this, "接入后，本机配置的外部 AI 客户端可以读取当前知识库全部已保存笔记的标题和正文。客户端可能把这些内容发送给其使用的模型。\n\nAI 提交的正文修改建议，只有你在知页逐条接受后才会写入。\n\n当前知识库\n" + directory,
+                    "允许外部 AI 接入", darkTheme, true, "开启接入") != DialogResult.OK) return;
+                AiWorkspace.SetEnabled(directory, !enabled);
+                AppDialog.Show(this, enabled ? "已关闭当前知识库的 AI 接入。已有建议仍可审阅。" : "已允许接入。可以从「外部 AI」菜单复制接入命令或客户端配置。",
+                    enabled ? "已关闭接入" : "已开启接入", darkTheme);
+            });
+            ai.DropDownItems.Add(toggle);
+            ai.DropDownItems.Add("复制 Codex 接入命令", null, (sender, e) => RunAiMenuAction(() =>
+            {
+                string command = "codex mcp add zhiyue -- " + PowerShellLiteral(Application.ExecutablePath) + " --mcp --data-dir " + PowerShellLiteral(directory);
+                Clipboard.SetText(command);
+                AppDialog.Show(this, "已复制当前知识库的接入命令。在 PowerShell 中粘贴并运行，再打开新的 Codex 会话。", "已复制 Codex 命令", darkTheme);
+            }));
+            ai.DropDownItems.Add("复制 MCP 客户端配置", null, (sender, e) => RunAiMenuAction(() =>
+            {
+                var config = new { mcpServers = new { zhiyue = new { command = Application.ExecutablePath, args = new[] { "--mcp", "--data-dir", directory } } } };
+                Clipboard.SetText(json.Serialize(config));
+                AppDialog.Show(this, "已复制包含 mcpServers 的 JSON 配置。请将其中的 zhiyue 条目加入支持标准输入输出（stdio）的 MCP 客户端。", "已复制 MCP 配置", darkTheme);
+            }));
+            ai.DropDownItems.Add(new ToolStripSeparator());
+            ai.DropDownItems.Add("审阅修改建议…", null, async (sender, e) => await ReviewAiSuggestions());
+            return ai;
+        }
+
+        private static string PowerShellLiteral(string value)
+        {
+            // PowerShell also recognizes these typographic apostrophes as single quotes.
+            foreach (char quote in new[] { '\'', '\u2018', '\u2019', '\u201a', '\u201b' })
+                value = value.Replace(quote.ToString(), new string(quote, 2));
+            return "'" + value + "'";
+        }
+
+        private void RunAiMenuAction(Action action)
+        {
+            if (checkingClose || mayClose || IsDisposed) return;
+            try { action(); }
+            catch (Exception error) { AppDialog.Show(this, error.Message, "AI 接入设置未完成", darkTheme); }
+        }
+
+        private async Task ReviewAiSuggestions()
+        {
+            if (checkingClose || mayClose || IsDisposed) return;
+            try
+            {
+                var proposals = AiWorkspace.Pending(directory);
+                if (proposals.Count == 0)
+                {
+                    AppDialog.Show(this, "当前知识库没有待审阅的 AI 修改建议。", "审阅修改建议", darkTheme);
+                    return;
+                }
+                using (var review = new AiReviewDialog(proposals, darkTheme))
+                {
+                    if (review.ShowDialog(this) != DialogResult.OK) return;
+                    var selected = review.Selected;
+                    if (review.Discard)
+                        AiWorkspace.Remove(directory, selected.id);
+                    else
+                        await ApplyAiProposal(selected);
+                }
+            }
+            catch (Exception error) { AppDialog.Show(this, error.Message, "审阅 AI 建议", darkTheme); }
+        }
+
+        private async Task ApplyAiProposal(AiProposal proposal)
+        {
+            if (checkingClose || mayClose || IsDisposed || view.CoreWebView2 == null) return;
+            // Keep the native window and the editor from taking new input during the commit.
+            view.Enabled = false;
+            menu.Enabled = false;
+            bool reserved = false, applied = false;
+            try
+            {
+                await writes.WaitAsync();
+                try
+                {
+                    if (checkingClose || mayClose || IsDisposed) return;
+                    reserved = await view.CoreWebView2.ExecuteScriptAsync("Boolean(window.workspace?.beginAiEdit?.())") == "true";
+                    if (!reserved) throw new InvalidOperationException("请先完成或关闭正在进行的编辑、对话框或其他操作，再接受建议。");
+                    var result = await Task.Run(() => store.ApplyAiEdit(proposal.noteId, proposal.revision, proposal.mode, proposal.oldText, proposal.newText));
+                    if (result.status < 200 || result.status >= 300)
+                    {
+                        var body = json.DeserializeObject(json.Serialize(result.body)) as Dictionary<string, object>;
+                        throw new InvalidOperationException(body != null && body.TryGetValue("message", out object detail) ? detail as string : "未能写入此建议。");
+                    }
+                    applied = true;
+                    try { AiWorkspace.Remove(directory, proposal.id); }
+                    catch (Exception error) { throw new IOException("正文已写入，但清理这条建议失败。你可重新打开审阅列表，丢弃这条建议。\n" + error.Message, error); }
+                }
+                finally { writes.Release(); }
+            }
+            finally
+            {
+                if (!IsDisposed && view.CoreWebView2 != null)
+                {
+                    try
+                    {
+                        if (reserved) await view.CoreWebView2.ExecuteScriptAsync(applied ? "void window.workspace.finishAiEdit(true)" : "void window.workspace.finishAiEdit(false)");
+                    }
+                    finally { if (!checkingClose && !mayClose) { view.Enabled = true; menu.Enabled = true; } }
+                }
+            }
         }
 
         private static Icon LoadApplicationIcon()

@@ -10,6 +10,7 @@
     <Reference Include="System.Web.Extensions" />
     <Reference Include="System.Drawing" />
     <Compile Include="../FileStore.cs" />
+    <Compile Include="../AiNotes.cs" />
     <Compile Include="../ReadingImport.cs" />
     <Compile Include="../RichBody.cs" />
     <Compile Include="StorageTests.cs" />

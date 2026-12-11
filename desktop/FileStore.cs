@@ -13,10 +13,10 @@ namespace StudyReviewDesktop
 {
     public class ApiResponse { public int status; public object body; }
 
-    public class FileStore
+    public partial class FileStore
     {
         const int CoverLimit = 5 * 1024 * 1024;
-        const int NoteBodyLimit = 1024 * 1024;
+        internal const int NoteBodyLimit = 1024 * 1024;
         const int DraftBodyLimit = 2 * 1024 * 1024;
         // A baseline contains JSON-escaped text; leave room for editing an oversized draft.
         const int DraftBaselineLimit = 8 * 1024 * 1024;
@@ -25,7 +25,8 @@ namespace StudyReviewDesktop
         readonly string dataFile;
         readonly string draftFile;
         readonly string assets;
-        readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 128 * 1024 * 1024, RecursionLimit = 100 };
+        static JavaScriptSerializer Serializer() => new JavaScriptSerializer { MaxJsonLength = 128 * 1024 * 1024, RecursionLimit = 100 };
+        readonly JavaScriptSerializer json = Serializer();
         Workspace state;
 
         public FileStore(string directory)
@@ -34,16 +35,27 @@ namespace StudyReviewDesktop
             dataFile = Path.Combine(this.directory, "workspace.json");
             draftFile = Path.Combine(this.directory, "editor-draft.json");
             assets = Path.Combine(this.directory, "assets");
-            if (File.Exists(dataFile)) {
-                try {
-                    state = json.Deserialize<Workspace>(File.ReadAllText(dataFile, Encoding.UTF8));
-                    ValidateLoaded(state);
-                } catch (Exception error) when (error is ArgumentException || error is InvalidOperationException || error is FormatException || error is OverflowException || error is InvalidDataException) {
-                    throw new InvalidDataException("知识库文件损坏或版本不受支持，已保留原文件。请从 workspace.json.bak 恢复备份。", error);
-                }
-            } else state = NewWorkspace();
+            state = ReadSavedSnapshot(this.directory);
             Directory.CreateDirectory(this.directory);
             Directory.CreateDirectory(assets);
+        }
+
+        internal static Workspace ReadSavedSnapshot(string directory)
+        {
+            string file = Path.Combine(Path.GetFullPath(directory), "workspace.json");
+            try {
+                // Keep one generation open while the desktop can atomically replace its file.
+                using (var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var reader = new StreamReader(stream, Encoding.UTF8)) {
+                    var workspace = Serializer().Deserialize<Workspace>(reader.ReadToEnd());
+                    ValidateLoaded(workspace);
+                    return workspace;
+                }
+            } catch (FileNotFoundException) { return NewWorkspace(); }
+            catch (DirectoryNotFoundException) { return NewWorkspace(); }
+            catch (Exception error) when (error is ArgumentException || error is InvalidOperationException || error is FormatException || error is OverflowException || error is InvalidDataException) {
+                throw new InvalidDataException("知识库文件损坏或版本不受支持，已保留原文件。请从 workspace.json.bak 恢复备份。", error);
+            }
         }
 
         public ApiResponse Handle(string method, string path, object body)
@@ -471,7 +483,6 @@ namespace StudyReviewDesktop
 
         ApiResponse ReadEditorDraft()
         {
-            if (!File.Exists(draftFile)) return Reply(204);
             try {
                 var fields = Fields(json.DeserializeObject(File.ReadAllText(draftFile, Encoding.UTF8)));
                 EditorDraft draft = DraftFields(fields);
@@ -481,7 +492,8 @@ namespace StudyReviewDesktop
                     || savedAt.Kind != DateTimeKind.Utc) Fail(400, "草稿保存时间无效");
                 draft.savedAt = (string)value;
                 return Reply(200, draft);
-            } catch (Exception error) when (error is CommandError || error is ArgumentException || error is InvalidOperationException || error is FormatException || error is OverflowException) {
+            } catch (FileNotFoundException) { return Reply(204); }
+            catch (Exception error) when (error is CommandError || error is ArgumentException || error is InvalidOperationException || error is FormatException || error is OverflowException) {
                 return Reply(500, new { message = "本地草稿文件损坏，已保留原文件；已保存的笔记不受影响。" });
             }
         }

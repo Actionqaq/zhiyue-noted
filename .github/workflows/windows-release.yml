@@ -61,6 +61,9 @@ jobs:
       - name: Run .NET tests and build portable ZIP
         run: ./desktop/build.ps1
 
+      - name: Check the packaged external AI entry point
+        run: node --test ./desktop/tests/mcp-smoke.mjs
+
       - name: Build NSIS installer
         run: |
           $builds = @(Get-ChildItem -LiteralPath desktop/dist -Directory)

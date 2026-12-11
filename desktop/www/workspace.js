@@ -924,6 +924,7 @@ function graphFolderActions(id) {
 }
 async function openEditor(card = null, { properties = false, returnView = 'files', folderId = currentParent(), draft = null, reading = null } = {}) {
   if (state.busy) return;
+  if (!state.loaded) { message('请先点击目录旁的“重新读取”，再打开编辑器。', true); return; }
   if (!drafts.allowOpen()) return;
   closeContextMenu();
   if (state.editor && !await closeEditor()) return;
@@ -1593,7 +1594,23 @@ window.addEventListener('beforeunload', event => {
   if (hasUnsavedChanges()) { event.preventDefault(); event.returnValue = ''; }
 });
 function hasUnsavedChanges() { return state.busy || Boolean(pendingReviewRound) || bodyEditor.isUploading() || editorDirty() || folderDirty() || Boolean(graph.hasUnsavedChanges?.()); }
-window.workspace = { reload: reloadAll, selectNote, openEditor, chooseFolder, setView, hasUnsavedChanges, openReadingExport: () => readingExport.open(), openReadingImport: () => readingImport.open() };
+function beginAiEdit() {
+  if (!state.loaded || state.editor || document.querySelector('dialog[open]') || hasUnsavedChanges()) return false;
+  setBusy(true);
+  return true;
+}
+async function finishAiEdit(applied) {
+  try {
+    if (applied) {
+      const selected = state.note?.id ?? null;
+      clearDetail();
+      state.loaded = false;
+      if (await reloadAll(selected)) message('已将这条 AI 建议写入笔记。');
+      else message('建议已写入。请点击目录旁的“重新读取”查看最新正文。', true);
+    }
+  } finally { setBusy(false); }
+}
+window.workspace = { reload: reloadAll, selectNote, openEditor, chooseFolder, setView, hasUnsavedChanges, beginAiEdit, finishAiEdit, openReadingExport: () => readingExport.open(), openReadingImport: () => readingImport.open() };
 const sidebarNav = document.querySelector('.sidebar-nav');
 new ResizeObserver(() => {
   document.querySelector('.sidebar').style.setProperty('--sidebar-nav-height', `${sidebarNav.getBoundingClientRect().height}px`);

@@ -5,6 +5,7 @@ import test from 'node:test';
 const source = await readFile(new URL('../www/graph-related-layout.js', import.meta.url), 'utf8');
 const { arrangeRelatedNodes: arrange } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
 const note = id => ({ key: `note:${id}`, kind: 'note', itemId: id, position: id, parentId: null });
+const folder = (id, parentId = null) => ({ key: `folder:${id}`, kind: 'folder', itemId: id, position: id, parentId });
 const relation = (sourceId, targetId) => ({ sourceId, targetId });
 const average = values => values.reduce((sum, value) => sum + value, 0) / values.length;
 const normalizedDistance = (points, a, b, width = 212, height = 76) => Math.hypot(
@@ -43,6 +44,25 @@ test('a long chain follows its connections and spreads its distant ends apart', 
   assertSeparated(points);
 });
 
+test('short and medium chains follow opposite association ports, including inside a folder', () => {
+  const path = [11, 5, 18, 1, 20, 8, 13, 2, 12, 3, 15, 4, 7, 9, 19];
+  const relations = path.slice(1).map((id, index) => relation(path[index], id));
+  for (const parentId of [null, 1]) for (const direction of ['vertical', 'horizontal']) {
+    const nodes = path.map(id => ({ ...note(id), parentId }));
+    if (parentId !== null) nodes.push(folder(parentId));
+    const points = arrange(nodes, relations, { direction });
+    const [along, across] = direction === 'vertical' ? ['x', 'y'] : ['y', 'x'];
+    const ordered = path.map(id => points.get(`note:${id}`));
+    const sign = Math.sign(ordered[1][along] - ordered[0][along]);
+    for (let i = 1; i < ordered.length; i++) {
+      assert.equal(ordered[i][across], ordered[0][across]);
+      assert.ok((ordered[i][along] - ordered[i - 1][along]) * sign > 0);
+    }
+    assert.equal(countCurveObstructions(nodes, relations, points, direction), 0);
+    assertSeparated(points);
+  }
+});
+
 test('a star has a central hub and distinct outward branches rather than stacked spokes', () => {
   const nodes = Array.from({ length: 13 }, (_, index) => note(index + 1));
   const relations = nodes.slice(1).map(node => relation(1, node.itemId));
@@ -74,6 +94,32 @@ test('separate connected components leave more distance between groups than with
     assert.ok(own < nearestOther, 'connected pairs should be identifiable as separate groups');
   }
   assertSeparated(points);
+});
+
+test('ten disconnected pairs pack compactly in either direction', () => {
+  const nodes = Array.from({ length: 20 }, (_, i) => note(i + 1));
+  const relations = nodes.slice(0, 10).map(node => relation(node.itemId, node.itemId + 10));
+  for (const direction of ['vertical', 'horizontal']) {
+    const points = arrange(nodes, relations, { direction });
+    const xs = [...points.values()].map(p => p.x), ys = [...points.values()].map(p => p.y);
+    const area = (Math.max(...xs) - Math.min(...xs) + 212) * (Math.max(...ys) - Math.min(...ys) + 76);
+    assert.ok(nodes.length * 212 * 76 / area > .18, 'cards should fill a substantial part of the fitted bounds');
+    assertSeparated(points);
+  }
+});
+
+test('an uneven folder tree keeps each child beyond its parent port without obstructing other cards', () => {
+  const nodes = [folder(1), folder(2, 1), folder(3, 1), folder(4, 2),
+    ...Array.from({ length: 13 }, (_, i) => ({ ...note(i + 1), parentId: [1, 2, 3, 4][i % 4] }))];
+  for (const direction of ['vertical', 'horizontal']) {
+    const points = arrange(nodes, [], { direction });
+    const [axis, size] = direction === 'vertical' ? ['y', 76] : ['x', 212];
+    for (const node of nodes.filter(node => node.parentId !== null)) {
+      assert.ok(points.get(node.key)[axis] > points.get(`folder:${node.parentId}`)[axis] + size);
+    }
+    assert.equal(countCurveObstructions(nodes, [], points, direction), 0);
+    assertSeparated(points);
+  }
 });
 
 test('without relations, all notes still receive compact distinct positions', () => {
@@ -108,6 +154,25 @@ test('manual relationship groups remain recognizable inside one shared folder', 
       `manual group ${group.join(',')} should be noticeably tighter than its weak shared-folder connections`);
   }
   assertSeparated(points);
+});
+
+test('unlinked siblings leave the three related chains recognizable within their shared folder', () => {
+  const notes = Array.from({ length: 24 }, (_, i) => ({ ...note(i + 1), parentId: 1 }));
+  const nodes = [folder(1), ...notes];
+  const chains = [[1, 4, 7, 10], [2, 5, 8, 11], [3, 6, 9, 12]];
+  const relations = chains.flatMap(chain => chain.slice(1).map((id, i) => relation(chain[i], id)));
+  for (const direction of ['vertical', 'horizontal']) {
+    const points = arrange(nodes, relations, { direction });
+    for (const chain of chains) {
+      const others = chains.flat().filter(id => !chain.includes(id));
+      const distance = (a, b) => normalizedDistance(points, `note:${a}`, `note:${b}`);
+      const inside = chain.flatMap((a, i) => chain.slice(i + 1).map(b => distance(a, b)));
+      const outside = chain.flatMap(a => others.map(b => distance(a, b)));
+      assert.ok(average(inside) < .65 * average(outside));
+    }
+    assert.ok(countCurveObstructions(nodes, relations, points, direction) <= 10);
+    assertSeparated(points);
+  }
 });
 
 test('node and relation input order, duplicate edges, and undirected endpoints do not change the layout', () => {
@@ -227,10 +292,22 @@ for (const direction of ['vertical', 'horizontal']) {
   test(`mixed folder and note relationships limit curves crossing unrelated cards (${direction})`, () => {
     const points = arrange(libraryNodes, libraryRelations, { direction });
     const obstructions = countCurveObstructions(libraryNodes, libraryRelations, points, direction);
-    assert.ok(obstructions <= 8, `expected at most 8 curve/node obstructions, found ${obstructions}`);
+    assert.ok(obstructions <= 5, `expected at most 5 curve/node obstructions, found ${obstructions}`);
     assertSeparated(points);
   });
 }
+
+test('adding disconnected notes preserves the geometry of a small mixed component on a larger canvas', () => {
+  const nodes = [folder(1), ...Array.from({ length: 10 }, (_, i) => folder(i + 2, 1)),
+    ...Array.from({ length: 20 }, (_, i) => ({ ...note(i + 1), parentId: 2 + i % 10 }))];
+  const links = Array.from({ length: 10 }, (_, i) => relation(i + 1, i + 11));
+  const first = arrange(nodes, links), expanded = arrange([...nodes, note(101), note(102)], links);
+  const anchor = nodes[0].key;
+  for (const node of nodes) for (const axis of ['x', 'y']) {
+    const relative = points => points.get(node.key)[axis] - points.get(anchor)[axis];
+    assert.ok(Math.abs(relative(first) - relative(expanded)) < 1e-7);
+  }
+});
 
 test('mixed-library refinement keeps deterministic inputs and normalized direction transposition', () => {
   const original = structuredClone({ nodes: libraryNodes, relations: libraryRelations });

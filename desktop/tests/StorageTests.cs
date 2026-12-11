@@ -412,11 +412,109 @@ class StorageTests
         var draft = (Dictionary<string, object>)Body(Send(new FileStore(root), "GET", "/editor-draft", null, 200));
         Check((string)draft["answer"] == ascii + " draft" && (string)draft["baseline"] == baseline, "Editing a maximum-size note keeps a recoverable draft including its baseline");
     }
+    static void AiEditTests(string root)
+    {
+        Check(FileStore.ReadSavedSnapshot(root).notes.Count == 0 && !Directory.Exists(root), "AI read of a missing workspace creates no directory");
+        var store = new FileStore(root);
+        long plain = Note(store, "旧版"), target = Note(store, "目标");
+        string oldAnswer = "重复 重复 [标签](note:" + target + ") 唯一";
+        Send(store, "PUT", "/cards/" + plain, Json.Serialize(new { question = "旧版", answer = oldAnswer, category = "Java" }), 200);
+        string dataFile = Path.Combine(root, "workspace.json"), draftFile = Path.Combine(root, "editor-draft.json");
+        string persisted = File.ReadAllText(dataFile);
+        DateTime modified = File.GetLastWriteTimeUtc(dataFile);
+        FileStore.Note ReadNote(long id) => FileStore.ReadSavedSnapshot(root).notes.Single(n => n.id == id);
+        var note = ReadNote(plain);
+        string rev = AiNotes.Revision(note);
+        AiNotes.ValidateEdit(note, rev, "replace", "唯一", "新词");
+        Check(note.answer == oldAnswer && File.ReadAllText(dataFile) == persisted && File.GetLastWriteTimeUtc(dataFile) == modified,
+            "AI preparation does not modify the note, persisted content or timestamp");
+        void Reject(string mode, string original, string updated) {
+            bool rejected = false;
+            try { AiNotes.ValidateEdit(note, AiNotes.Revision(note), mode, original, updated); } catch (InvalidDataException) { rejected = true; }
+            Check(rejected, "AI preview should reject " + mode);
+            Check(store.ApplyAiEdit(note.id, AiNotes.Revision(note), mode, original, updated).status == 400, "Application rejects the same edit");
+        }
+        Reject("replace", "重复", "新");
+        Reject("replace", "唯一", "唯一");
+        Reject("replace", "标签", "另一个词");
+        Reject("replace", "找不到", "新");
+        Reject("append", "多余参数", "新");
+        Reject("append", null, " \n ");
+        Reject("append", null, new string('x', 16001));
+        Reject("append", null, "危险\0字符");
+        Reject("append", null, "\udc00");
+        Reject("replace", "\ud800", "X");
+        Reject("delete", "原文", "X");
+        Check(File.ReadAllText(dataFile) == persisted, "Rejected proposals leave the entire library unchanged");
+        long folder = Folder(store, "知识点");
+        Send(store, "PUT", "/cards/" + plain + "/chapter", Json.Serialize(new { chapterId = folder }), 200);
+        Check(store.ApplyAiEdit(plain, rev, "replace", "唯一", "新词").status == 409, "Moving a note invalidates its proposal");
+        rev = AiNotes.Revision(ReadNote(plain));
+        Send(store, "PUT", "/editor-draft", Draft("未保存", plain), 200);
+        Check(!ReadNote(plain).answer.Contains("未保存") && store.ApplyAiEdit(plain, rev, "append", null, "草稿").status == 409, "Saved snapshot excludes draft and draft blocks apply");
+        File.WriteAllText(draftFile, "invalid json");
+        Check(store.ApplyAiEdit(plain, rev, "append", null, "草稿").status == 409 && File.ReadAllText(draftFile) == "invalid json", "Unreadable draft blocks without clearing");
+        Send(store, "PUT", "/editor-draft", Draft("其他草稿", target), 200);
+        Check(store.ApplyAiEdit(plain, rev, "replace", "唯一", "新词😀").status == 200, "Unrelated draft permits a unique legacy replacement");
+        Check(store.ApplyAiEdit(plain, rev, "replace", "唯一", "新词😀").status == 409, "Reapplying an old revision conflicts");
+        note = ReadNote(plain);
+        Check(note.richBody == null && note.chapterId == folder && note.answer == oldAnswer.Replace("唯一", "新词😀"), "Legacy format, link, folder and target text survive");
+        Check(File.ReadAllText(draftFile).Contains("其他草稿"), "Unrelated draft retained");
+        Send(store, "DELETE", "/editor-draft", null, 204);
+
+        string image = (string)((Dictionary<string, object>)Body(Send(store, "POST", "/body-images", Json.Serialize(new { dataUrl = ImageUrl(ImageFormat.Png) }), 201)))["id"];
+        string rich = Json.Serialize(new { ops = new object[] {
+            new { insert = "note加粗", attributes = new { bold = true } }, new { insert = "链接", attributes = new { noteLink = plain } },
+            new { insert = new { image }, attributes = new { width = "60%", imageLayout = "wrap-left" } }, new { insert = "\n", attributes = new { header = 2 } }
+        } });
+        Send(store, "PUT", "/cards/" + target, Json.Serialize(new { question = "富文本", answer = "", category = "Java", richBody = rich }), 200);
+        Send(store, "PUT", "/cards/" + target + "/relations/" + plain, null, 204);
+        Send(store, "PUT", "/cards/" + target + "/cover", Json.Serialize(new { dataUrl = ImageUrl(ImageFormat.Png) }), 204);
+        string cover = Send(store, "GET", "/cards/" + target + "/cover", null, 200);
+        string relations = Send(store, "GET", "/note-relations", null, 200);
+        using (var lockedImage = new FileStream(Path.Combine(root, "assets", image), FileMode.Open, FileAccess.Read, FileShare.None))
+            note = ReadNote(target);
+        Check(note.richBody.Contains(image), "Snapshot reads saved text independently of locked assets");
+        Reject("replace", "note", "unique only outside projected link markup");
+        Reject("replace", "粗链", "跨格式");
+        Reject("replace", "[图片]", "文字");
+        Reject("replace", "加粗", "跨\n行");
+        Check(store.ApplyAiEdit(target, AiNotes.Revision(note), "replace", "链", "新链").status == 200, "Unique replacement within one link run succeeds");
+        note = ReadNote(target);
+        Check(note.richBody == RichBody.Normalize(rich.Replace("链接", "新链接")), "Replacing link label preserves target, image layout, heading and all other runs");
+        Check(store.ApplyAiEdit(target, AiNotes.Revision(note), "append", "", "另起一段").status == 200, "Rich append succeeds");
+        var after = ReadNote(target);
+        var ops = (object[])((Dictionary<string, object>)Body(after.richBody))["ops"];
+        var previous = (object[])((Dictionary<string, object>)Body(note.richBody))["ops"];
+        Check(ops.Length == previous.Length + 1 && Json.Serialize(ops.Take(previous.Length)) == Json.Serialize(previous)
+            && Json.Serialize(ops.Last()) == Json.Serialize(new { insert = "另起一段\n" }) && after.answer == note.answer + "\n另起一段", "Append preserves paragraph terminator/heading and adds an unformatted paragraph");
+        Check(Send(store, "GET", "/cards/" + target + "/cover", null, 200) == cover && Send(store, "GET", "/note-relations", null, 200) == relations,
+            "AI edits preserve cover and graph relations");
+
+        string escaped = Json.Serialize(new { ops = new object[] {
+            new { insert = "a", attributes = new { noteLink = 7 } }, new { insert = " " },
+            new { insert = "[a]", attributes = new { noteLink = 9 } }, new { insert = "\n" }
+        } });
+        Send(store, "PUT", "/cards/" + target, Json.Serialize(new { question = "链接歧义", answer = "", category = "Java", richBody = escaped }), 200);
+        note = ReadNote(target);
+        Check(note.answer == @"[a](note:7) [\[a\]](note:9)", "Fixture contains a unique projected match and a different unique visible match");
+        Reject("replace", "[a]", "X");
+        Check(ReadNote(target).richBody == note.richBody, "Ambiguous projection leaves both linked labels untouched");
+
+        Send(store, "PUT", "/cards/" + plain, Json.Serialize(new { question = "相同编号", answer = "intro[old](note:7)", category = "Java" }), 200);
+        note = ReadNote(plain);
+        Reject("replace", "intro", @"[fake](note:7)\");
+        Reject("append", "", "[fake](note:7)");
+        Check(store.ApplyAiEdit(plain, AiNotes.Revision(note), "replace", "intro", "longer prefix").status == 200,
+            "Legacy links may shift by the exact replacement length");
+    }
+
     static void Main()
     {
         string root = Path.Combine(Path.GetTempPath(), "study-review-storage-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try {
+            AiEditTests(Path.Combine(root, "ai-edits"));
             LongNoteTests(Path.Combine(root, "long-notes"));
             DirectionalLayoutTests(Path.Combine(root, "directional-layouts"));
             ScopedLayoutTests(Path.Combine(root, "scoped-layouts"));

@@ -102,6 +102,8 @@
 .graph-edge-visible { fill: none; stroke: var(--edge-color); stroke-width: 1.8px; pointer-events: none; }
 .graph-edge-halo { fill: none; stroke: var(--edge-active); stroke-width: 10px; opacity: 0; pointer-events: none; }
 .graph-edge.related .graph-edge-visible { stroke-dasharray: 6 5; }
+.graph-emphasize-relations .graph-edge.hierarchy:not(:hover):not(.selected):not(.is-highlighted) .graph-edge-visible { stroke-width: 1.25px; opacity: .55; }
+.graph-emphasize-relations .graph-edge.related .graph-edge-visible { stroke: var(--graph-related-active); stroke-width: 2.4px; }
 .graph-edge:hover .graph-edge-visible, .graph-edge.selected .graph-edge-visible { stroke: var(--edge-active); stroke-width: 2.6px; }
 .graph-edge:hover .graph-edge-halo, .graph-edge.selected .graph-edge-halo { opacity: .14; }
 .graph-edge.is-new .graph-edge-halo { animation: graph-edge-arrive 460ms ease-out; }

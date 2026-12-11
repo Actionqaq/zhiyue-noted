@@ -80,7 +80,8 @@ export function createGraphView(container, options = {}) {
   }
   tools.append(directionSwitch);
   const arrangeButton = tool('按层级整理', '仅重新排列当前方向的全部节点，并保存新的位置', () => arrangeAndSave());
-  const relatedArrangeButton = tool('按关联整理', '让关联紧密的笔记自然聚拢、分支向外展开，保留内容与关系，并保存当前方向的位置', () => arrangeAndSave('related'));
+  const relatedHint = '把相连的笔记排在一起；图太大时先看关联笔记，可用“居中全部”查看全图';
+  const relatedArrangeButton = tool('按关联整理', relatedHint, () => arrangeAndSave('related'));
   const restoreArrangeButton = tool('恢复整理前', '恢复本方向上一次整理前的位置；拖动、切换方向、重新读取或离开关系视图后失效', restoreArrangement);
   restoreArrangeButton.hidden = true;
   const expandButton = tool('全部展开', '展开关系视图中所有收起的文件夹，保留节点位置', expandAllFolders);
@@ -200,6 +201,7 @@ export function createGraphView(container, options = {}) {
   let readSequence = 0;
   let positionRevision = 0;
   let arrangementSnapshot = null;
+  const relationEmphasis = new Set();
   let view = { x: 50, y: 55, scale: 1 };
   let fitted = false;
   let viewportTimer = 0;
@@ -529,7 +531,7 @@ export function createGraphView(container, options = {}) {
     clearTimeout(preferenceTimer);
     if (!preferencesKey || disposed) return;
     if (fitted) directionViews.set(layoutDirection, { ...view });
-    try { localStorage.setItem(preferencesKey, JSON.stringify({ version: 1, direction: savedLayoutDirection, collapsedFolders: [...collapsedFolders], toolsCollapsed, views: Object.fromEntries(directionViews) })); }
+    try { localStorage.setItem(preferencesKey, JSON.stringify({ version: 1, direction: savedLayoutDirection, collapsedFolders: [...collapsedFolders], toolsCollapsed, views: Object.fromEntries(directionViews), relationEmphasis: [...relationEmphasis] })); }
     catch { /* Display preferences must not prevent editing notes or saving their positions. */ }
   }
 
@@ -564,6 +566,9 @@ export function createGraphView(container, options = {}) {
         layoutDirection = saved.direction === 'horizontal' ? 'horizontal' : 'vertical';
         savedLayoutDirection = layoutDirection;
         setToolsCollapsed(saved.toolsCollapsed === true, false);
+        if (Array.isArray(saved.relationEmphasis)) {
+          for (const direction of ['vertical', 'horizontal']) if (saved.relationEmphasis.includes(direction)) relationEmphasis.add(direction);
+        }
         collapsedFolders = new Set(Array.isArray(saved.collapsedFolders) ? saved.collapsedFolders.filter(id => validId(id) && (!dataReady || nodes.has(key('folder', id)))) : []);
         for (const direction of ['vertical', 'horizontal']) {
           const camera = saved.views?.[direction];
@@ -725,7 +730,10 @@ export function createGraphView(container, options = {}) {
   function controls() {
     onBusyChange(loading || saving || mutating);
     arrangeButton.disabled = !layoutReady || loading || saving || mutating || !nodes.size;
-    relatedArrangeButton.disabled = !relationsReady || arrangeButton.disabled;
+    const hasVisibleRelation = edges.some(edge => edge.type === 'related');
+    relatedArrangeButton.disabled = !relationsReady || arrangeButton.disabled || !hasVisibleRelation;
+    relatedArrangeButton.title = hasVisibleRelation ? relatedHint : '当前展开的笔记之间没有关联可整理';
+    root.classList.toggle('graph-emphasize-relations', relationEmphasis.has(layoutDirection) && hasVisibleRelation);
     restoreArrangeButton.hidden = !arrangementSnapshot || arrangementSnapshot.direction !== layoutDirection;
     restoreArrangeButton.disabled = !layoutReady || loading || saving || mutating;
     fitButton.disabled = loading || saving || mutating || !nodes.size;
@@ -811,7 +819,7 @@ export function createGraphView(container, options = {}) {
     if (!fitted || !hasVisibleNodes()) fitToView();
   }
 
-  function fitToView(animate = false) {
+  function fitToView(animate = false, preferRelated = false) {
     if (gesture?.type === 'node') return;
     stopDragMotion();
     const before = animate ? { transform: getComputedStyle(world).transform, nodes: new Map(), ports: new Map(), edges: new Map() } : null;
@@ -819,14 +827,36 @@ export function createGraphView(container, options = {}) {
     if (!nodes.size || !stage.clientWidth || !stage.clientHeight) return;
     const points = [...visibleNodeKeys].map(id => positions.get(id)).filter(Boolean);
     if (!points.length) return;
-    const minX = Math.min(...points.map(p => p.x));
-    const minY = Math.min(...points.map(p => p.y));
-    const width = Math.max(...points.map(p => p.x)) - minX + NODE_WIDTH;
-    const height = Math.max(...points.map(p => p.y)) - minY + NODE_HEIGHT;
-    // Fit even widely separated saved nodes; this changes the camera, never their coordinates.
     const verticalPadding = Math.max(50, navigation.offsetHeight + 24);
-    const scale = Math.min(1, Math.max(1, stage.clientWidth - 100) / width, Math.max(1, stage.clientHeight - verticalPadding * 2) / height);
-    view = { scale, x: (stage.clientWidth - width * scale) / 2 - minX * scale, y: (stage.clientHeight - height * scale) / 2 - minY * scale };
+    const cameraFor = group => {
+      const minX = Math.min(...group.map(p => p.x)), minY = Math.min(...group.map(p => p.y));
+      const width = Math.max(...group.map(p => p.x)) - minX + NODE_WIDTH;
+      const height = Math.max(...group.map(p => p.y)) - minY + NODE_HEIGHT;
+      const scale = Math.min(1, Math.max(1, stage.clientWidth - 100) / width, Math.max(1, stage.clientHeight - verticalPadding * 2) / height);
+      return { scale, x: (stage.clientWidth - width * scale) / 2 - minX * scale, y: (stage.clientHeight - height * scale) / 2 - minY * scale };
+    };
+    view = cameraFor(points);
+    // Keep a 14px title at about 12px or larger after arranging. Explicit "fit all" always shows every card.
+    if (preferRelated && view.scale < .85) {
+      const neighbors = new Map();
+      for (const { type, source, target } of edges) if (type === 'related') {
+        if (!neighbors.has(source)) neighbors.set(source, []);
+        if (!neighbors.has(target)) neighbors.set(target, []);
+        neighbors.get(source).push(target); neighbors.get(target).push(source);
+      }
+      if (neighbors.size) {
+        view = cameraFor([...neighbors.keys()].map(id => positions.get(id)));
+        if (view.scale < .85) {
+          let anchor = focusedNodeKey;
+          if (!neighbors.has(anchor)) {
+            anchor = [...neighbors.keys()].reduce((best, id) => neighbors.get(id).length > neighbors.get(best).length ? id : best);
+          }
+          const point = positions.get(anchor);
+          view = cameraFor([point, ...neighbors.get(anchor).map(id => positions.get(id))]);
+          if (view.scale < .85) view = { scale: .85, x: stage.clientWidth / 2 - (point.x + NODE_WIDTH / 2) * .85, y: stage.clientHeight / 2 - (point.y + NODE_HEIGHT / 2) * .85 };
+        }
+      }
+    }
     fitted = true;
     applyView();
     if (animate) animateLayout(before);
@@ -933,6 +963,7 @@ export function createGraphView(container, options = {}) {
     }
     drawPreview();
     emphasizeNodes();
+    controls();
   }
 
   function updateEdgePath(entry) {
@@ -1103,7 +1134,6 @@ export function createGraphView(container, options = {}) {
     }
     empty.hidden = nodes.size > 0;
     markConnectionPorts();
-    controls();
   }
 
   function render() { stopDragMotion(); stopFoldAnimation(); stopLayoutAnimation(); refreshVisibility(); renderNodes(); renderEdges(); applyView(); renderExplorer(); }
@@ -1406,7 +1436,8 @@ export function createGraphView(container, options = {}) {
   }
 
   async function arrangeAndSave(mode = 'hierarchy') {
-    if (!layoutReady || loading || saving || mutating || !nodes.size || mode === 'related' && !relationsReady) return;
+    const related = mode === 'related';
+    if (!layoutReady || loading || saving || mutating || !nodes.size || related && (!relationsReady || !edges.some(edge => edge.type === 'related'))) return;
     onPointerCancel(); clearFeedback();
     const next = mode === 'related'
       ? arrangeRelatedNodes([...nodes.values()], relations, { direction: layoutDirection, nodeWidth: NODE_WIDTH, nodeHeight: NODE_HEIGHT })
@@ -1414,17 +1445,16 @@ export function createGraphView(container, options = {}) {
     if ([...next.values()].some(point => !Number.isFinite(point.x) || !Number.isFinite(point.y) || Math.abs(point.x) > 100000 || Math.abs(point.y) > 100000)) {
       message('当前节点数量超出可保存的整理范围，原位置已保留。', true); return;
     }
-    if ([...next].every(([nodeKey, point]) => samePoint(point, positions.get(nodeKey)))) {
-      const before = captureLayoutScene();
-      fitToView(); animateLayout(before);
-      await savePositions();
-      return;
-    }
     const before = captureLayoutScene();
-    arrangementSnapshot = { direction: layoutDirection, positions: new Map([...positions].map(([id, point]) => [id, { ...point }])), view: { ...view } };
-    for (const [nodeKey, point] of next) markPosition(nodeKey, point);
-    render();
-    fitToView();
+    const moved = [...next].filter(([id, point]) => !samePoint(point, positions.get(id)));
+    const previouslyRelated = relationEmphasis.has(layoutDirection);
+    if (moved.length || related !== previouslyRelated) {
+      arrangementSnapshot = { direction: layoutDirection, positions: new Map(positions), view: { ...view }, related: previouslyRelated };
+      if (related) relationEmphasis.add(layoutDirection); else relationEmphasis.delete(layoutDirection);
+      for (const [id, point] of moved) markPosition(id, point);
+      render();
+    }
+    fitToView(false, related);
     animateLayout(before);
     await savePositions();
   }
@@ -1436,6 +1466,7 @@ export function createGraphView(container, options = {}) {
     if (snapshot.positions.size !== nodes.size || [...nodes.keys()].some(id => !snapshot.positions.has(id))) { clearArrangementSnapshot(); return; }
     const before = captureLayoutScene();
     clearArrangementSnapshot();
+    if (snapshot.related) relationEmphasis.add(layoutDirection); else relationEmphasis.delete(layoutDirection);
     for (const [id, point] of snapshot.positions) markPosition(id, { ...point });
     render();
     view = { ...snapshot.view }; applyView();

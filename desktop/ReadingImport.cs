@@ -113,8 +113,8 @@ namespace StudyReviewDesktop
             }
             return false;
         }
-        sealed class Link { public int start,end; public long id; public string label; }
-        static IEnumerable<Link> Links(string source)
+        internal sealed class Link { public int start,end; public long id; public string label; }
+        internal static IEnumerable<Link> Links(string source)
         {
             int opening=-1,position=0;
             while(position<source.Length) {

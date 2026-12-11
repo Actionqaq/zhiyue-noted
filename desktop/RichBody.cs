@@ -117,6 +117,45 @@ namespace StudyReviewDesktop
         }
         static Dictionary<string, object> Attrs(Dictionary<string, object> op) => op.TryGetValue("attributes", out object value) ? Object(value) : new Dictionary<string, object>();
         public static string Normalize(string source) => source == null ? null : Serialize(Parse(source));
+
+        internal static int FindUniqueText(string text, string oldText)
+        {
+            int start = text.IndexOf(oldText, StringComparison.Ordinal);
+            if (start < 0) throw new InvalidDataException("未找到要替换的原文，请重新读取笔记。");
+            if (text.IndexOf(oldText, start + 1, StringComparison.Ordinal) >= 0)
+                throw new InvalidDataException("原文出现多次，请指定一段唯一的原文。");
+            return start;
+        }
+
+        internal static string EditText(string source, bool append, string oldText, string newText)
+        {
+            var ops = Parse(source);
+            if (append) {
+                bool endsLine = ops.LastOrDefault()?["insert"] is string last && last.EndsWith("\n", StringComparison.Ordinal);
+                if (ops.Count >= OperationLimit) throw Invalid("格式片段已达上限。");
+                // The old terminating newline carries the old paragraph's alignment/style.
+                ops.Add(new Dictionary<string, object> { { "insert", (endsLine ? "" : "\n") + newText + "\n" } });
+                return Serialize(ops);
+            }
+
+            if (oldText.IndexOfAny(new[] { '\r', '\n' }) >= 0 || newText.IndexOfAny(new[] { '\r', '\n' }) >= 0)
+                throw new InvalidDataException("富文本替换仅支持同一行的一段文字。");
+            const string image = "[图片]";
+            string visible = string.Concat(ops.Select(op => op["insert"] as string ?? image));
+            int position = FindUniqueText(visible, oldText);
+            foreach (var op in ops) {
+                string text = op["insert"] as string;
+                int length = text?.Length ?? image.Length;
+                if (position < length) {
+                    if (text == null || oldText.Length > length - position)
+                        throw new InvalidDataException("选区含图片或跨越格式片段，请缩小到同一段文字。");
+                    op["insert"] = text.Remove(position, oldText.Length).Insert(position, newText);
+                    return Serialize(ops);
+                }
+                position -= length;
+            }
+            throw new InvalidDataException("未找到要替换的富文本片段。");
+        }
         public static int StorageVersion(string source)
         {
             if (source == null) return 1;

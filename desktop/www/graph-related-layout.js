@@ -24,7 +24,7 @@ function centered(points) {
 }
 
 // Separate groups occupy free space around one another, not rows of grid cells.
-function placeGroups(groups) {
+function radialGroups(groups) {
   const result = new Map();
   if (!groups.length) return result;
   const gap = groups.every(group => group.points.size === 1) ? .4 : 1.1;
@@ -44,6 +44,79 @@ function placeGroups(groups) {
     inside = radius + largest;
   }
   return result;
+}
+
+// Pack disconnected components by their card footprints. A long thin chain can
+// share a shelf with other components without reserving an empty circular halo.
+function packComponents(groups) {
+  const gap = .75;
+  const boxes = groups.map(({ points }) => {
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const p of points.values()) {
+      minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x);
+      minY = Math.min(minY, p.y); maxY = Math.max(maxY, p.y);
+    }
+    return { points, minX, minY, width: maxX - minX + 1, height: maxY - minY + 1 };
+  }).sort((a, b) => b.height - a.height || b.width - a.width);
+  const area = boxes.reduce((sum, box) => sum + (box.width + gap) * (box.height + gap), 0);
+  const shelves = [], targetWidth = Math.sqrt(area);
+  const result = new Map();
+  let totalHeight = 0;
+  for (const box of boxes) {
+    let shelf = shelves.find(row => row.used + box.width <= targetWidth);
+    if (!shelf) {
+      shelf = { y: totalHeight, used: 0 }; shelves.push(shelf);
+      totalHeight += box.height + gap;
+    }
+    for (const [id, point] of box.points) result.set(id, {
+      x: shelf.used + point.x - box.minX,
+      y: shelf.y + point.y - box.minY
+    });
+    shelf.used += box.width + gap;
+  }
+  return result;
+}
+
+function shortChain(ids, related) {
+  if (ids.length > 32 || ids.some(id => related[id].size > 2)) return null;
+  const start = ids.find(id => related[id].size === 1);
+  if (start === undefined) return null;
+  const points = new Map();
+  let previous, id = start;
+  while (id !== undefined) {
+    points.set(id, { x: points.size * 1.05, y: 0 });
+    const next = [...related[id].keys()].find(other => other !== previous);
+    previous = id; id = next;
+  }
+  return points.size === ids.length ? points : null;
+}
+
+// With only membership edges, keep parent and child on the sides used by their
+// output and input ports. Place siblings in tree order and center each parent.
+function folderTree(ids, nodes, neighbors, nodeWidth, nodeHeight) {
+  const root = ids.find(id => ![...neighbors[id].keys()].some(other =>
+    nodes[other].kind === 'folder' && nodes[other].itemId === nodes[id].parentId));
+  if (root === undefined) return null;
+  const order = [], stack = [root], depth = new Map([[root, 0]]), children = new Map();
+  let maxDepth = 0;
+  while (stack.length) {
+    const id = stack.pop(), branch = [...neighbors[id].keys()].filter(other => !depth.has(other));
+    order.push(id); children.set(id, branch);
+    for (const child of branch.toReversed()) {
+      depth.set(child, depth.get(id) + 1); stack.push(child);
+      maxDepth = Math.max(maxDepth, depth.get(child));
+    }
+  }
+  const points = new Map();
+  let leaf = 0;
+  for (const id of order.toReversed()) {
+    const branch = children.get(id);
+    const x = branch.length ? (points.get(branch[0]).x + points.get(branch.at(-1)).x) / 2 : -(leaf++);
+    points.set(id, { x, y: depth.get(id) * 1.25 });
+  }
+  const maxGap = Math.max(nodeWidth + 52, nodeHeight + 60);
+  if (Math.max(leaf - 1, maxDepth * 1.25) * maxGap > 195000) return null;
+  return points;
 }
 
 function radialSeed(ids, neighbors) {
@@ -95,7 +168,7 @@ function relax(points, edges) {
   const index = new Map(ids.map((id, i) => [id, i]));
   const xy = ids.map(id => points.get(id)), forces = ids.map(() => ({ x: 0, y: 0 }));
   const links = edges.map(([a, b, strength]) => [index.get(a), index.get(b), strength]);
-  const gravity = (links.some(([, , strength]) => strength < 1) ? .1 : .02) / Math.max(1, Math.sqrt(n / 64));
+  const gravity = .02 / Math.max(1, Math.sqrt(n / 64));
   // Bounded, deterministic calculation: the canvas is still after the transition.
   const passes = Math.max(40, Math.min(150, Math.floor(90000 / (n + links.length))));
   for (let pass = 0; pass < passes; pass++) {
@@ -162,7 +235,7 @@ function separate(points, order) {
 // Larger graphs keep the fast force layout; this extra search is capped at two swaps.
 function refinePositions(points, edges, nodes, nodeWidth, nodeHeight) {
   const ids = [...points.keys()].sort((a, b) => a - b);
-  if (ids.length < 3 || nodes.length > 32 || edges.length > 64 || !edges.some(([, , strength]) => strength === 1) || !ids.some(id => nodes[id].kind === 'folder')) return;
+  if (ids.length < 3 || ids.length > 32 || edges.length > 64 || !edges.some(([, , strength]) => strength === 1) || !ids.some(id => nodes[id].kind === 'folder')) return;
   const local = new Map(ids.map((id, index) => [id, index]));
   const links = edges.map(([a, b, strength]) => {
     // The weak edge is undirected in the force model, but the rendered arrow is parent -> child.
@@ -291,19 +364,38 @@ export function arrangeRelatedNodes(items, relations, { direction = 'vertical', 
     neighbors[a].set(b, weight); neighbors[b].set(a, weight);
     if (weight === 1) { related[a].set(b, weight); related[b].set(a, weight); }
   }
-  for (const node of nodes) if (node.parentId != null) edge(byKey.get(node.key), byKey.get(`folder:${node.parentId}`), .3);
+  for (const node of nodes) if (node.parentId != null) edge(byKey.get(node.key), byKey.get(`folder:${node.parentId}`), .2);
   for (const relation of relations) edge(byKey.get(`note:${relation.sourceId}`), byKey.get(`note:${relation.targetId}`), 1);
   // Stable accumulation order also makes reversed/duplicate input edges identical.
   for (const list of [neighbors, related]) for (let i = 0; i < list.length; i++) list[i] = new Map([...list[i]].sort((a, b) => a[0] - b[0]));
   const groups = components(ids, neighbors).map(component => {
-    const points = placeGroups(components(component, related).map(group => radialSeed(group, related)));
     const edges = component.flatMap(a => [...neighbors[a]].filter(([b]) => a < b).map(([b, weight]) => [a, b, weight]));
+    const hierarchyOnly = edges.length && edges.every(([, , weight]) => weight < 1);
+    if (hierarchyOnly) {
+      const tree = folderTree(component, nodes, neighbors, nodeWidth, nodeHeight);
+      if (tree) return centered(tree);
+    } else if (edges.every(([, , weight]) => weight === 1)) {
+      const chain = shortChain(component, related);
+      if (chain) return centered(chain);
+    } else {
+      // A folder canvas often contains exactly one note chain. Its membership
+      // edges can fan out from above without bending the chain back on itself.
+      const [folder, ...notes] = component;
+      if (nodes[folder].kind === 'folder' && notes.every(id => nodes[id].kind === 'note' && nodes[id].parentId === nodes[folder].itemId)) {
+        const chain = shortChain(notes, related);
+        if (chain) {
+          chain.set(folder, { x: (notes.length - 1) * 1.05 / 2, y: -1.25 });
+          return centered(chain);
+        }
+      }
+    }
+    const points = radialGroups(components(component, related).map(group => radialSeed(group, related)));
     relax(points, edges);
     separate(points, [...component].sort((a, b) => related[b].size - related[a].size || a - b));
     refinePositions(points, edges, nodes, nodeWidth, nodeHeight);
     return centered(points);
   });
-  const packed = placeGroups(groups);
+  const packed = packComponents(groups);
   if (packed.size) centered(packed);
   return new Map(ids.map(id => {
     const point = packed.get(id), x = direction === 'horizontal' ? point.y : point.x, y = direction === 'horizontal' ? point.x : point.y;
