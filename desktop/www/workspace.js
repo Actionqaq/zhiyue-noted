@@ -3,6 +3,7 @@ import { createGraphCanvases } from './graph-canvases.js';
 import { createLibrary, collections } from './library.js';
 import { createTrash } from './trash.js';
 import { createEditorDrafts } from './editor-drafts.js';
+import { createAppearance } from './appearance.js';
 import { createWorkspaceMemory } from './workspace-memory.js';
 import { createEditorRelations } from './editor-relations.js';
 import { createFolderProperties } from './folder-properties.js';
@@ -652,7 +653,7 @@ function renderNotes() {
   $('empty-hint').textContent = children ? childNoteHint(children) : hasFilters ? '试试其他关键词，或清除筛选。' : '点击“新建笔记”，写下第一个想法。';
   if (!hasFilters && isCollection()) {
     $('empty-title').textContent = state.folder === 'recent' ? '还没有阅读记录' : '还没有收藏';
-    $('empty-hint').textContent = state.folder === 'recent' ? '打开笔记后会在这里留下记录。' : '在笔记上方点击「☆ 收藏」。';
+    $('empty-hint').textContent = state.folder === 'recent' ? '打开笔记后会在这里留下记录。' : '右键单击笔记，选择「收藏笔记」。';
   }
   $('empty-include-descendants').hidden = !children?.matching;
   if (children?.matching) $('empty-include-descendants').textContent = `查看子文件夹中的 ${children.matching} 篇笔记`;
@@ -1084,7 +1085,7 @@ document.addEventListener('click', async event => {
   if (!state.editor?.inline || document.querySelector('dialog[open]:not(#editor-dialog)')) return;
   const target = event.target.closest('button, .brand');
   if (!target || target.closest('dialog') || !target.closest('.sidebar, .app-header, .note-library') ||
-      target.matches('.pane-toggle,.folder-toggle,#theme-toggle,#hide-note-list,#clear-search,#clear-filters')) return;
+      target.matches('.pane-toggle,.folder-toggle,#theme-toggle,#appearance-button,#hide-note-list,#clear-search,#clear-filters')) return;
   event.preventDefault(); event.stopImmediatePropagation();
   if (state.busy) return;
   const note = target.matches('.note-button, .tree-note-button') && Number(target.dataset.id);
@@ -1793,10 +1794,14 @@ new ResizeObserver(() => {
 }).observe(sidebarNav);
 const panelSizing = createPanelSizing();
 const dialogSizing = createDialogSizing();
+const appearance = createAppearance({ getView: () => state.view, setView, notify: message,
+  remember: () => workspaceMemory.remember() });
 workspaceMemory = createWorkspaceMemory(state, { renderTree, renderCategories, renderNotes, selectNote, setView,
-  restoreLibrary: library.restore, restoreSizes: directory => { panelSizing.restore(directory); dialogSizing.restore(directory); } });
+  restoreAppearance: appearance.restore, restoreLibrary: library.restore,
+  restoreSizes: directory => { panelSizing.restore(directory); dialogSizing.restore(directory); } });
 async function initializeWorkspace() {
   if (await reloadAll()) await workspaceMemory.restore();
+  $('appearance-button').disabled = false;
   await drafts.initialize();
 }
 initializeWorkspace();

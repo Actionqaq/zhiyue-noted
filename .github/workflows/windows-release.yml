@@ -48,9 +48,24 @@ jobs:
           $tagCommit = git rev-parse "refs/tags/$tag^{commit}"
           if ($LASTEXITCODE -ne 0 -or $tagCommit -ne (git rev-parse HEAD)) { throw "Checkout differs from $tag" }
           if ($env:GITHUB_EVENT_NAME -eq 'push') {
+            if ('${{ github.event.forced }}' -eq 'true') { throw "Do not overwrite an existing release tag." }
             $pushedCommit = git rev-parse "$($env:GITHUB_SHA)^{commit}"
             if ($LASTEXITCODE -ne 0 -or $tagCommit -ne $pushedCommit) { throw "Pushed tag $tag moved before checkout." }
           }
+
+      - name: Check release history and tag notes
+        run: |
+          $scriptPath = '.github/scripts/check-version.mjs'
+          $checkArgs = @($env:RELEASE_TAG)
+          # For manual builds of old tags, GITHUB_SHA is the selected main revision.
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and -not (Test-Path -LiteralPath $scriptPath)) {
+            git restore --source $env:GITHUB_SHA --worktree -- $scriptPath
+            if ($LASTEXITCODE -ne 0) { throw 'Could not load the version check from main.' }
+          }
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -or [int]$env:GITHUB_RUN_ATTEMPT -gt 1) {
+            $checkArgs += '--rebuild'
+          }
+          node $scriptPath @checkArgs
 
       - name: Run JavaScript tests
         run: |

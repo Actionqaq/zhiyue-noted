@@ -17,7 +17,7 @@ export function createWorkspaceMemory(state, actions) {
   let scroll = { sidebar: 0, list: 0, reading: 0 };
 
   function remember() {
-    if (!ready || restoring || !key) return;
+    if (!ready || restoring || !key || $('appearance-dialog').open) return;
     for (const [name, pane] of Object.entries(panes)) {
       if (pane.getClientRects().length && !(name === 'sidebar' && sidebarHidden) && !(name === 'list' && listHidden && wideLayout.matches)) scroll[name] = pane.scrollTop;
     }
@@ -85,6 +85,7 @@ export function createWorkspaceMemory(state, actions) {
       key = `zhiyue.workspace-ui.v1:${directory}`;
       actions.restoreSizes?.(directory);
       actions.restoreLibrary?.(directory);
+      actions.restoreAppearance?.(directory);
       const saved = JSON.parse(localStorage.getItem(key));
       if (!saved || typeof saved !== 'object' || Array.isArray(saved) || saved.version !== 1) return;
 

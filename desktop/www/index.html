@@ -27,6 +27,7 @@
   <link rel="stylesheet" href="dialog-sizing.css">
   <link rel="stylesheet" href="drafts.css">
   <link rel="stylesheet" href="library.css">
+  <link rel="stylesheet" href="appearance.css">
 </head>
 <body>
   <header class="app-header">
@@ -40,7 +41,11 @@
       <button id="graph-tab" class="view-tab" type="button" aria-pressed="false">关系</button>
       <button id="review-tab" class="view-tab" type="button" aria-pressed="false">复习</button>
     </nav>
-    <div class="header-actions"><button id="theme-toggle" class="theme-toggle secondary-button" type="button" aria-label="切换到深色" title="切换到深色主题"><svg class="theme-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M20.8 13A9 9 0 0 1 11 3.2 9 9 0 1 0 20.8 13Z" /></svg><span class="theme-label">切换到深色</span></button><span id="theme-status" class="sr-only" role="status"></span><button id="settings-button" class="quiet-button" type="button" aria-label="存储信息">本地保存</button><button id="new-note" class="primary-button" type="button"><span aria-hidden="true">＋</span> 新建笔记</button></div>
+    <div class="header-actions">
+      <button id="appearance-button" disabled class="secondary-button" type="button" title="界面与阅读" aria-label="外观 · 界面与阅读" aria-haspopup="dialog" aria-controls="appearance-dialog">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 7h4m6 0h8M3 17h8m6 0h4"/><circle cx="10" cy="7" r="3"/><circle cx="14" cy="17" r="3"/></svg><span>外观</span>
+      </button>
+      <button id="theme-toggle" class="theme-toggle secondary-button" type="button" aria-label="切换到深色" title="切换到深色主题"><svg class="theme-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M20.8 13A9 9 0 0 1 11 3.2 9 9 0 1 0 20.8 13Z" /></svg><span class="theme-label">切换到深色</span></button><span id="theme-status" class="sr-only" role="status"></span><button id="settings-button" class="quiet-button" type="button" aria-label="存储信息">本地保存</button><button id="new-note" class="primary-button" type="button"><span aria-hidden="true">＋</span> 新建笔记</button></div>
   </header>
 
   <main class="app-shell">
@@ -175,6 +180,28 @@
     <details class="settings-migration"><summary>怎样在新电脑恢复备份？</summary>
       <ol class="muted"><li>把生成的整个备份文件夹复制到新电脑。</li><li>在新电脑打开知页，从“本地保存”查看数据目录，然后退出知页。</li><li>把原数据目录改名留作备份，并在原位置新建同名空目录。</li><li>把备份文件夹内的全部内容复制到新建的空目录。重新打开知页，核对笔记、复习记录和图片。</li></ol></details>
     <p id="settings-action-status" class="form-message" role="status" aria-live="polite"></p>
+  </dialog>
+  <dialog id="appearance-dialog" aria-labelledby="appearance-heading">
+    <header class="dialog-heading">
+      <h2 id="appearance-heading">界面与阅读</h2>
+      <button id="close-appearance" class="icon-button" type="button" aria-label="取消并关闭">×</button>
+    </header>
+    <div class="appearance-content">
+      <p class="appearance-sample"><span>读到喜欢的句子，<br>就把它留在这一页。</span></p>
+      <div id="reading-options"></div>
+      <p class="appearance-tip">仅调整阅读排版，正文会随窗口变窄。</p>
+      <label class="review-option"><span>显示「复习」入口<small>隐藏后仍会保留复习记录</small></span>
+        <input type="checkbox" id="show-review" role="switch" data-tool="review-tab">
+      </label>
+      <fieldset id="header-options"><legend>顶部工具栏</legend></fieldset>
+      <fieldset id="note-options"><legend>笔记工具栏</legend></fieldset>
+      <p class="appearance-tip">勾选要显示的按钮。小窗口下可从「文件」菜单导入和导出。</p>
+    </div>
+    <footer>
+      <button id="reset-appearance" class="quiet-button" type="button">恢复默认</button>
+      <button id="cancel-appearance" class="secondary-button" type="button">取消</button>
+      <button id="apply-appearance" class="primary-button" type="button">应用到当前库</button>
+    </footer>
   </dialog>
   <dialog id="move-dialog" class="small-dialog" aria-labelledby="move-heading">
     <form id="move-form">

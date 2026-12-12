@@ -1,0 +1,72 @@
+#appearance-button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 9px 11px; }
+.header-actions { gap: 8px; white-space: nowrap; }
+.view-tabs:has(#review-tab[hidden])::before { width: calc((100% - 8px) / 2); }
+.view-tabs:has(#review-tab.active[hidden])::before { visibility: hidden; }
+:is(#note-body, #review-answer).rich-body p { min-height: 1lh; }
+@media (max-width: 1240px) {
+  .theme-toggle { min-width: 34px; padding: 9px; }
+  .theme-label { display: none; }
+}
+@media (max-width: 740px) {
+  .header-actions { gap: 5px; }
+  #appearance-button { padding: 8px; }
+  #appearance-button span { display: none; }
+}
+
+/* Keep the reading area visible to the right during preview. */
+#appearance-dialog {
+  margin: auto auto auto clamp(12px, 3vw, 56px);
+  width: min(432px, calc(100vw - 28px));
+  max-width: none;
+  max-height: calc(100dvh - 28px);
+  padding: 0;
+  border-radius: 14px;
+  color: var(--ink);
+  font-size: 13px;
+}
+#appearance-dialog[open] { display: flex; flex-direction: column; }
+#appearance-dialog::backdrop { background: rgba(18, 36, 27, .10); backdrop-filter: none; }
+#appearance-dialog .dialog-heading { flex: none; margin: 0; padding: 19px 22px 12px; }
+#appearance-dialog h2 { font-size: 18px; margin: 0; }
+.appearance-content { padding: 0 22px 17px; overflow-y: auto; }
+.appearance-sample {
+  margin: 0 0 12px;
+  height: 116px;
+  padding: 0 18px;
+  display: flex;
+  align-items: center;
+  color: var(--body-ink);
+  background: var(--field-bg);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  font-size: 15px;
+  line-height: 1.9;
+}
+.appearance-range { display: grid; grid-template-columns: 64px 1fr 62px; gap: 8px; align-items: center; min-height: 37px; }
+.appearance-range output { color: var(--accent); text-align: right; font-variant-numeric: tabular-nums; }
+#appearance-dialog input { margin: 0; accent-color: var(--accent); cursor: pointer; }
+#appearance-dialog input[type=range] { width: 100%; min-width: 0; }
+#appearance-dialog input:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+.appearance-tip, .review-option small { display: block; margin: 4px 0 0; font-size: 12px; line-height: 1.6; color: var(--muted); }
+.review-option { display: flex; align-items: center; justify-content: space-between; padding: 14px 0; margin: 14px 0 16px; border-block: 1px solid var(--line); cursor: pointer; }
+.review-option input { appearance: none; width: 36px; height: 21px; border-radius: 12px; background: var(--muted); padding: 3px; }
+.review-option input:checked { background: var(--accent); }
+.review-option input::before { content: ""; display: block; width: 15px; height: 15px; border-radius: 50%; background: var(--surface); }
+.review-option input:checked::before { transform: translateX(15px); }
+#appearance-dialog fieldset { border: 0; padding: 0; margin: 0 0 12px; display: flex; gap: 6px; flex-wrap: wrap; }
+#appearance-dialog legend, .review-option span { font-weight: 600; }
+#appearance-dialog legend { padding: 0; margin-bottom: 8px; }
+.review-option small { font-weight: 400; }
+#appearance-dialog fieldset label {
+  display: inline-flex; align-items: center; gap: 6px; padding: 7px 9px;
+  border: 1px solid var(--line); border-radius: 6px; cursor: pointer; color: var(--muted);
+}
+#appearance-dialog fieldset label:has(:checked) { color: var(--ink); background: var(--soft); }
+#appearance-dialog fieldset label:hover { border-color: var(--strong-line); }
+#appearance-dialog footer { display: flex; align-items: center; flex: none; gap: 8px; padding: 14px 22px; border-top: 1px solid var(--line); }
+#reset-appearance { margin-right: auto; }
+@media (max-height: 650px) {
+  #appearance-dialog .dialog-heading, #appearance-dialog footer { padding-block: 10px; }
+  .appearance-sample { display: none; }
+  .review-option { margin-block: 9px; padding-block: 9px; }
+}
