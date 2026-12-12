@@ -56,15 +56,17 @@ export function createLibrary({ getCards, noteText, folderPath, onOpen, onChange
     option.setAttribute('aria-selected', 'true');
     option.scrollIntoView({ block: 'nearest' });
   }
+  let renderedQuery = '';
   function open(index) {
     const card = matches[index];
     if (!card) return;
     dialog.close();
-    onOpen(card.id);
+    onOpen(card.id, renderedQuery);
   }
   function render() {
     clearTimeout(timer); timer = null;
     const query = input.value.trim(), all = getCards();
+    renderedQuery = query;
     const history = new Map(recent.map((id, i) => [id, i]));
     const priority = card => history.get(card.id) ?? (favorites.has(card.id) ? 30 : 31);
     const result = all.map(card => ({ card, rank: query ? searchRank({ title: card.question, body: noteText(card) }, query) : 0 }))
@@ -94,10 +96,10 @@ export function createLibrary({ getCards, noteText, folderPath, onOpen, onChange
     list.scrollTop = 0;
     activate(0);
   }
-  function show() {
+  function show(query = '') {
     if (dialog.open) return;
-    input.value = ''; composing = false;
-    dialog.showModal(); render(); input.focus();
+    input.value = query; composing = false;
+    dialog.showModal(); render(); input.focus(); input.select();
   }
   $('quick-close').addEventListener('click', () => dialog.close());
   dialog.addEventListener('close', () => clearTimeout(timer));

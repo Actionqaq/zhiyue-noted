@@ -134,7 +134,7 @@ export function createEditorPositions({ bodyEditor, getEditor }) {
     });
   }
 
-  function restore(editor, values, { properties = false, draft = null, reading = null } = {}) {
+  function restore(editor, values, { properties = false, draft = null, reading = null, rename = false } = {}) {
     const version = ++restoreVersion;
     const bookmark = editor.id && !draft ? bookmarks.get(editor.id) : null;
     const bodyMatches = Boolean(bookmark && bookmark.body === bodyFingerprint(values));
@@ -144,6 +144,13 @@ export function createEditorPositions({ bodyEditor, getEditor }) {
     sessions.set(editor, session);
     requestAnimationFrame(() => {
       if (version !== restoreVersion || getEditor() !== editor || !dialog.open) return;
+      if (rename) {
+        fields.scrollTop = 0;
+        title.focus({ preventScroll: true });
+        title.select();
+        session.focus = 'title';
+        return;
+      }
       if (properties) {
         more.open = true;
         const category = document.getElementById('category-select');

@@ -3,6 +3,7 @@ import { createGraphCanvases } from './graph-canvases.js';
 import { createLibrary, collections } from './library.js';
 import { createTrash } from './trash.js';
 import { createEditorDrafts } from './editor-drafts.js';
+import { createShortcutHelp, matchShortcut, moveRowFocus } from './shortcuts.js';
 import { createAppearance } from './appearance.js';
 import { createWorkspaceMemory } from './workspace-memory.js';
 import { createEditorRelations } from './editor-relations.js';
@@ -67,10 +68,14 @@ const drafts = createEditorDrafts({ getEditor: () => state.editor, getValues: ed
 const trash = createTrash({ isBusy: () => state.busy || !state.loaded, setBusy,
   onRestore: id => reloadAll(id, { revealPreferred: true }), notify: message });
 const library = createLibrary({ getCards: () => state.cards, noteText, folderPath,
-  onOpen: async id => {
+  onOpen: async (id, query) => {
+    if (state.busy || (state.editor && !await closeEditor())) return;
     clearTimeout(searchTimer);
     $('search-input').value = ''; $('category-filter').value = '';
-    if (await openNoteInFolder(id)) $('note-title').focus({ preventScroll: true });
+    if (await openNoteInFolder(id) && state.note?.id === id && state.view === 'files') {
+      $('note-title').focus({ preventScroll: true });
+      readingSearch.showQuickHits(query);
+    }
   },
   onChange: renderNotes, notify: message });
 const graph = createGraphCanvases($('graph-view'), {
@@ -402,12 +407,14 @@ function renderFolderTools() {
   $('delete-folder').disabled = state.busy;
 }
 function chooseFolder(id, showList = true) {
+  const changed = id !== state.folder;
   rememberReadingPosition();
   state.detailRead++;
   state.folder = id;
   if (state.view !== 'review') setView('files');
   $('files-view').classList.remove('reading');
   if (showList) workspaceMemory?.setListHidden(false);
+  if (changed && showList) $('note-library').scrollTop = 0;
   renderTree();
   renderNotes();
 }
@@ -529,13 +536,13 @@ async function locateCurrentNote() {
 function linkContext() {
   return state.note ? { id: state.note.id, folder: state.folder, query: $('search-input').value,
     category: $('category-filter').value, field: $('search-field').value, descendants: $('search-descendants').checked,
-    scroll: readingPane.scrollTop } : null;
+    scroll: readingPane.scrollTop, listScroll: $('note-library').scrollTop } : null;
 }
 function updateLinkBack() {
   const source = noteLinkHistory.at(-1);
   $('back-note-link').hidden = !source || !state.note;
   $('back-note-link').disabled = navigatingLink || state.busy;
-  $('back-note-link').title = source ? `返回：${state.cards.find(card => card.id === source.id)?.question || '来源笔记'}` : '';
+  $('back-note-link').title = source ? `Alt+← 返回：${state.cards.find(card => card.id === source.id)?.question || '来源笔记'}` : '';
 }
 async function restoreLinkContext(context) {
   const card = state.cards.find(item => item.id === context.id);
@@ -550,6 +557,7 @@ async function restoreLinkContext(context) {
   const opened = await selectNote(card.id, false, context.scroll);
   if (opened && state.note?.id === card.id && interaction === linkInteraction && state.view === 'files') {
     $('files-view').classList.add('reading');
+    $('note-library').scrollTop = context.listScroll;
     readingPane.scrollTo({ top: context.scroll, behavior: 'instant' });
     $('note-title').focus({ preventScroll: true }); workspaceMemory?.remember();
   }
@@ -614,7 +622,7 @@ function renderNotes() {
   $('list-count').textContent = hasFilters ? `${cards.length} / ${notesInCurrentFolder().length} 篇` : `${cards.length} 篇`;
   $('list-count').title = hasFilters ? '匹配笔记数 / 当前文件夹范围内的笔记总数' : '当前文件夹范围内的笔记总数';
   $('search-descendants').disabled = !folder;
-  $('list-context').textContent = keyword ? `找到 ${cards.length} 篇 · 标题更贴近的优先` : category ? `此分类下 ${cards.length} 篇笔记` : isCollection() ? (state.folder === 'recent' ? '按最近打开时间排列，最多显示 30 篇。' : '在阅读页点星标，即可收藏。') : '';
+  $('list-context').textContent = keyword ? `找到 ${cards.length} 篇 · 标题更贴近的优先` : category ? `此分类下 ${cards.length} 篇笔记` : isCollection() ? (state.folder === 'recent' ? '按最近打开时间排列，最多显示 30 篇。' : '按 Ctrl+D 收藏或取消收藏。') : '';
   $('filter-active').textContent = category || $('search-field').value !== 'all' || folder && $('search-descendants').checked ? '· 已设置' : '';
   renderSearchControls(cards);
   const list = $('note-list');
@@ -643,7 +651,10 @@ function renderNotes() {
     meta.title = path + ' · ' + card.category + ' · #' + card.id;
     meta.append(node('span', '', path), node('span', '', card.category === '未分类' ? '' : card.category));
     button.append(meta);
-    button.addEventListener('click', () => selectNote(card.id));
+    button.addEventListener('click', () => {
+      button.focus({ preventScroll: true });
+      selectNote(card.id);
+    });
     button.addEventListener('dragstart', event => startDrag(event, 'note', card.id));
     item.append(button); list.append(item);
   }
@@ -885,13 +896,7 @@ async function loadRelatedNotes(id) {
       text.append(node('span', 'related-note-title', card.question), node('span', 'related-note-path', folderPath(card.chapterId)));
       const arrow = node('span', 'related-note-arrow', '↗'); arrow.setAttribute('aria-hidden', 'true');
       button.append(text, arrow);
-      button.addEventListener('click', async () => {
-        if (state.busy) return;
-        if (await openNoteInFolder(card.id) && state.note?.id === card.id) {
-          document.querySelector('.reading-pane').scrollTop = 0;
-          $('note-title').focus({ preventScroll: true });
-        }
-      });
+      button.addEventListener('click', () => openInlineNote(card.id));
       item.append(button); list.append(item);
     }
     $('related-notes-count').textContent = String(cards.length);
@@ -914,7 +919,8 @@ async function deleteNote(id = state.note?.id) {
     if (state.note?.id === id) { clearDetail(); renderNotes(); }
     const refreshed = await reloadAll();
     message(refreshed ? '已移入回收站。' : '已移入回收站，列表读取失败。请重新读取。', !refreshed);
-    const undo = node('button', 'undo-trash', '撤销');
+    const undo = node('button', 'undo-trash', '撤销 (Ctrl+Z)');
+    undo.setAttribute('aria-keyshortcuts', 'Control+Z');
     undo.type = 'button'; undo.title = `恢复「${question}」`;
     undo.addEventListener('click', () => trash.restore(id));
     $('workspace-message').append(undo);
@@ -1009,7 +1015,7 @@ function graphFolderActions(id) {
     disabled: state.cards.some(card => card.chapterId === id) || state.chapters.some(item => item.parentId === id) });
   return items;
 }
-async function openEditor(card = null, { properties = false, returnView = 'files', folderId = currentParent(), draft = null, reading = null } = {}) {
+async function openEditor(card = null, { properties = false, rename = false, returnView = 'files', folderId = currentParent(), draft = null, reading = null } = {}) {
   if (state.busy) return;
   if (!state.loaded) { message('请先点击目录旁的“重新读取”，再打开编辑器。', true); return; }
   closeContextMenu();
@@ -1025,7 +1031,7 @@ async function openEditor(card = null, { properties = false, returnView = 'files
   $('title-input').value = initialValues.question; bodyEditor.setValue(initialValues); prepareCategoryPicker(initialValues.category);
   updateBodySize();
   $('cover-input').value = ''; $('editor-cover').hidden = true; $('editor-cover').removeAttribute('src'); $('editor-more').open = properties || !initialValues.category;
-  $('editor-heading').textContent = properties ? '编辑笔记属性' : card ? '编辑笔记' : '新建笔记';
+  $('editor-heading').textContent = rename ? '编辑标题 · 停笔后自动保存' : properties ? '编辑笔记属性' : card ? '编辑笔记' : '新建笔记';
   $('editor-location').textContent = folderPath(targetFolder);
   $('save-note').textContent = '保存';
   editorMessage(card ? '停止输入后自动保存正文 · Ctrl+S 保存全部修改' : '自动保留草稿 · Ctrl+S 保存为笔记');
@@ -1040,7 +1046,7 @@ async function openEditor(card = null, { properties = false, returnView = 'files
     dialog.show();
   } else dialog.showModal();
   $('title-input').focus(); resizeTitle();
-  editorPositions.restore(state.editor, initialValues, { properties, draft, reading });
+  editorPositions.restore(state.editor, initialValues, { properties, draft, reading, rename });
   drafts.refresh();
   if (draft) {
     drafts.changed();
@@ -1076,7 +1082,8 @@ $('expand-editor').addEventListener('click', () => {
   dialog.showModal(); resizeTitle(); bodyEditor.restoreSelection(range);
 });
 document.addEventListener('keydown', event => {
-  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229 || !state.editor?.inline ||
+  if (event.key !== 'Escape' || event.defaultPrevented || event.repeat || event.isComposing || composing || event.keyCode === 229 || !state.editor?.inline ||
+      !event.target.closest('#editor-dialog') ||
       document.querySelector('dialog[open]:not(#editor-dialog)')) return;
   event.preventDefault(); closeEditor();
 });
@@ -1085,7 +1092,7 @@ document.addEventListener('click', async event => {
   if (!state.editor?.inline || document.querySelector('dialog[open]:not(#editor-dialog)')) return;
   const target = event.target.closest('button, .brand');
   if (!target || target.closest('dialog') || !target.closest('.sidebar, .app-header, .note-library') ||
-      target.matches('.pane-toggle,.folder-toggle,#theme-toggle,#appearance-button,#hide-note-list,#clear-search,#clear-filters')) return;
+      target.matches('.pane-toggle,.folder-toggle,#theme-toggle,#appearance-button,#shortcut-help,#quick-open,#hide-note-list,#clear-search,#clear-filters')) return;
   event.preventDefault(); event.stopImmediatePropagation();
   if (state.busy) return;
   const note = target.matches('.note-button, .tree-note-button') && Number(target.dataset.id);
@@ -1121,6 +1128,8 @@ async function saveNote(event, { keepOpen = false } = {}) {
   event.preventDefault();
   const editor = state.editor;
   if (!editor || state.busy) return;
+  // Keyboard saves, unlike a pointer click, don't blur the image width field first.
+  if (document.activeElement.matches('.rich-image-width input')) document.activeElement.blur();
   if (editor.pending) await editor.pending;
   if (state.editor !== editor || state.busy) return;
   if (bodyEditor.isUploading()) { editorMessage('图片正在保存，请完成后再保存笔记。'); return; }
@@ -1708,28 +1717,123 @@ $('note-title').addEventListener('keydown', event => {
 });
 $('settings-button').addEventListener('click', openSettings);
 $('close-settings').addEventListener('click', () => $('settings-dialog').close());
+const openShortcuts = createShortcutHelp();
+for (const list of [$('note-list'), $('folder-tree')]) list.addEventListener('keydown', moveRowFocus);
+
+function cyclePane(target, direction) {
+  const folder = $('folder-tree').querySelector('.folder-row.selected .folder-open');
+  const panes = [
+    [document.querySelector('.app-header'), $(state.view + '-tab')],
+    [$('app-sidebar'), folder?.getClientRects().length ? folder : $('quick-open')],
+    [$('note-library'), $('note-list').querySelector('.note-button.selected') || $('search-input')],
+    [readingPane, state.note ? $('note-title') : $('empty-create')],
+    [$('graph-view'), $('graph-view').querySelector('input[type="search"]')],
+    [$('review-view'), $('review-back-filters')]
+  ].filter(([pane, focus]) => focus && !pane.inert && pane.getClientRects().length && focus.getClientRects().length);
+  if (!panes.length) return;
+  const current = panes.findIndex(([pane]) => pane.contains(target));
+  const [pane, focus] = panes[(current + direction + panes.length) % panes.length];
+  focus.focus({ preventScroll: pane === readingPane });
+}
+
+function noteShortcut(command, target) {
+  if (state.loadingNote === state.detailRead || navigatingLink) return;
+  const folder = target.closest('.folder-row');
+  if (folder && command === 'rename') {
+    const item = state.chapters.find(c => c.id === Number(folder.dataset.id));
+    if (item) openFolderDialog(item);
+    return;
+  }
+  const row = target.closest('.note-button, .tree-note-button');
+  if (!row && (command === 'delete' || target.closest('.sidebar') || !$('note-detail').getClientRects().length)) return;
+  const id = row ? Number(row.dataset.id) : state.note?.id;
+  if (!id) return;
+  if (command === 'delete') return deleteNote(id);
+  if (command === 'favorite') {
+    library.toggle(id);
+    message(library.isFavorite(id) ? '已加入我的收藏。' : '已取消收藏。');
+    return;
+  }
+  if (command === 'edit' && id === state.note?.id) $('edit-note').click();
+  else editNote(id, { rename: command === 'rename' });
+}
+
+// Quill consumes Enter before the workspace sees it, even with Ctrl held.
+$('note-form').addEventListener('keydown', event => {
+  if (matchShortcut(event) !== 'finish' || composing || !state.editor ||
+      document.querySelector('dialog[open]:not(#editor-dialog)')) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (!event.repeat && !state.busy) $('finish-edit').click();
+}, true);
+
+// Let the active text field, menu or modal own its keys. A Ctrl+Z in text must never restore a deleted note.
 document.addEventListener('keydown', async event => {
-  if (event.isComposing || event.keyCode === 229 || !event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return;
-  const key = event.key.toLowerCase();
-  if (key === 'n' && $('quick-dialog').open) $('quick-dialog').close();
-  if (['p', 'n', 'e'].includes(key) && !document.querySelector('dialog[open]:not(#editor-dialog)')) {
+  const { target } = event;
+  const command = matchShortcut(event);
+  const editing = Boolean(state.editor);
+  if (event.key === 'Escape' && editing && (composing || event.repeat || event.isComposing || event.keyCode === 229)) {
     event.preventDefault();
-    if (event.repeat || state.busy || !state.loaded) return;
-    if (key === 'e') { if (!state.editor && state.view === 'files' && state.note) $('edit-note').click(); return; }
-    if (state.editor && !await closeEditor()) return;
-    $(key === 'n' ? 'new-note' : 'quick-open').click();
-  } else if (key === 's') {
-    event.preventDefault();
-    if ($('editor-dialog').open && !document.querySelector('dialog[open]:not(#editor-dialog)') && !event.repeat && !state.busy && $('note-form').reportValidity()) saveNote(event, { keepOpen: true });
-  } else if (key === 'f' && !document.querySelector('dialog[open]')) {
-    event.preventDefault();
-    if (state.busy) return;
-    if (state.view === 'graph') { graph.focusSearch(); return; }
-    if (state.view === 'files' && readingPane.contains(event.target) && readingSearch.openFind()) return;
+    return;
+  }
+  if (event.key === 'F5' || (event.ctrlKey && event.key.toLowerCase() === 'r')) {
+    if (editing || document.querySelector('dialog[open]')) event.preventDefault();
+    return;
+  }
+  if (!command || composing || searchComposing) return;
+  const typing = target.closest('input, textarea, select, [contenteditable="true"]');
+  const modal = document.querySelector('dialog[open]:not(#editor-dialog)');
+  if (command === 'restore' && (typing || editing || modal || $('workspace-message').hidden)) return;
+  if (command === 'delete' && !target.closest('.note-button, .tree-note-button')) return;
+  if (command === 'link' && !target.closest('#body-input .ql-editor')) return;
+  if (command === 'finish') return;
+  if (command === 'find' && (editing || modal)) return;
+  event.preventDefault();
+  if (event.repeat || state.busy || !state.loaded || state.drag || !contextMenu.hidden ||
+      document.querySelector('.graph-context-menu:not([hidden])')) return;
+  if (modal && !(modal === $('quick-dialog') && command === 'newNote')) return;
+  if (command === 'help') return openShortcuts();
+  if (command === 'quick') return library.show();
+  if (command === 'globalFind') {
+    const selection = window.getSelection();
+    const text = selection.anchorNode?.parentElement?.closest('#note-body,.ql-editor,#review-answer') ? selection.toString().trim() : '';
+    return library.show(text.slice(0, 1000));
+  }
+  if (command === 'newNote') {
+    if ($('quick-dialog').open) $('quick-dialog').close();
+    return openEditor();
+  }
+  if (editing) {
+    if (command === 'save' && $('note-form').reportValidity()) await saveNote(event, { keepOpen: true });
+    else if (command === 'link') $('insert-note-link').click();
+    else if (command === 'appearance' && state.editor.inline) $('appearance-button').click();
+    return;
+  }
+  if (command === 'appearance') return $('appearance-button').click();
+  if (command === 'restore') return $('workspace-message').querySelector('.undo-trash')?.click();
+  if (command === 'newFolder') {
+    const folder = target.closest('.folder-row');
+    return openFolderDialog(null, folder ? Number(folder.dataset.id) : currentParent());
+  }
+  if (['files', 'graph', 'review'].includes(command)) {
+    const tab = $(command + '-tab');
+    if (!tab.hidden) { tab.click(); tab.focus(); }
+    return;
+  }
+  if (command === 'forwardPane' || command === 'backwardPane') return cyclePane(target, command === 'forwardPane' ? 1 : -1);
+  if (command === 'find') {
+    if (state.view === 'graph') return graph.focusSearch();
+    if (state.view === 'files' && readingPane.contains(target) && readingSearch.openFind()) return;
     rememberReadingPosition(); setView('files'); $('files-view').classList.remove('reading');
     workspaceMemory?.setListHidden(false);
     $('search-input').focus(); $('search-input').select();
+    return;
   }
+  if (state.view !== 'files') return;
+  if (command === 'next' || command === 'previous') return readingSearch.step(command === 'next' ? 1 : -1);
+  if (typing) return;
+  if (command === 'back' && !$('back-note-link').hidden) $('back-note-link').click();
+  if (['rename', 'edit', 'favorite', 'delete'].includes(command)) noteShortcut(command, target);
 });
 
 document.querySelector('.brand').addEventListener('click', event => { event.preventDefault(); chooseFolder('all'); });
@@ -1787,7 +1891,7 @@ function aiNoteId() {
       !$('note-detail').getClientRects().length) return null;
   return state.note?.id ?? null;
 }
-window.workspace = { aiNoteId, prepareClose, reload: reloadAll, selectNote, openEditor, chooseFolder, setView, hasUnsavedChanges, beginAiEdit, finishAiEdit, openReadingExport: () => readingExport.open(), openReadingImport: () => readingImport.open() };
+window.workspace = { openShortcuts, aiNoteId, prepareClose, reload: reloadAll, selectNote, openEditor, chooseFolder, setView, hasUnsavedChanges, beginAiEdit, finishAiEdit, openReadingExport: () => readingExport.open(), openReadingImport: () => readingImport.open() };
 const sidebarNav = document.querySelector('.sidebar-nav');
 new ResizeObserver(() => {
   document.querySelector('.sidebar').style.setProperty('--sidebar-nav-height', `${sidebarNav.getBoundingClientRect().height}px`);

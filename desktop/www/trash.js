@@ -28,7 +28,7 @@ export function createTrash(actions) {
   function render() {
     ui.show(rows.length ? '恢复时会一并找回复习记录、封面、画布位置和仍然有效的关联。' : '回收站是空的。');
     for (const row of rows) {
-      const detail = [new Date(row.deletedAt).toLocaleString('zh-CN') + ' 删除', `${row.reviewCount} 条复习记录`];
+      const detail = ['#' + row.id, new Date(row.deletedAt).toLocaleString('zh-CN') + ' 删除', `${row.reviewCount} 条复习记录`];
       if (row.folderMissing) detail.push('原文件夹已移除，将恢复到未归类');
       ui.item(row.question, detail.join(' · '), '', [
         { text: '恢复', run: () => restore(row.id) },
@@ -52,7 +52,7 @@ export function createTrash(actions) {
     } finally { actions.setBusy(false); }
   }
   async function remove(row) {
-    if (actions.isBusy() || !window.confirm(`永久删除「${row.question}」及其 ${row.reviewCount} 条复习记录？\n\n删除后无法从回收站找回。`)) return;
+    if (actions.isBusy() || !window.confirm(`永久删除「${row.question}」（#${row.id}）及其 ${row.reviewCount} 条复习记录？\n\n删除后无法从回收站找回。`)) return;
     actions.setBusy(true);
     try {
       await send(`/trash/${row.id}`, 'DELETE');

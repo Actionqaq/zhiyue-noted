@@ -28,6 +28,7 @@
   <link rel="stylesheet" href="drafts.css">
   <link rel="stylesheet" href="library.css">
   <link rel="stylesheet" href="appearance.css">
+  <link rel="stylesheet" href="shortcuts.css">
 </head>
 <body>
   <header class="app-header">
@@ -63,7 +64,8 @@
       <ul id="folder-tree" class="folder-tree" aria-label="文件夹与笔记目录" tabindex="-1"></ul>
       <p id="folder-empty" class="sidebar-empty">从一篇笔记或一个文件夹开始，<br>慢慢搭建你的知识结构。</p>
       <div id="folder-tools" class="folder-tools" hidden><span id="selected-folder-label"></span><div><button id="folder-up" class="quiet-button" type="button">↑ 上移</button><button id="folder-down" class="quiet-button" type="button">↓ 下移</button></div><div><button id="rename-folder" class="quiet-button" type="button">编辑属性</button><button id="delete-folder" class="quiet-button danger" type="button" title="仅删除没有笔记和子文件夹的空目录">删除空目录</button></div></div>
-      <p class="sidebar-footnote">拖动笔记归档<br>拖动文件夹调整层级或顺序</p>
+      <div class="sidebar-footnote">拖动笔记归档<br>拖动文件夹调整层级或顺序</div>
+      <button id="shortcut-help" class="quiet-button" type="button" aria-haspopup="dialog" aria-controls="shortcuts-dialog">快捷键 <kbd>F1</kbd></button>
     </aside>
 
     <section id="files-view" class="files-workspace">
@@ -105,7 +107,7 @@
           </div>
         </div>
         <article id="note-detail" hidden>
-          <div class="reading-toolbar"><button id="back-to-list" class="quiet-button mobile-back" type="button">← 列表</button><button id="back-note-link" class="quiet-button" type="button" hidden>← 返回引用处</button><div id="note-breadcrumb" class="breadcrumb"></div><div class="reading-actions"><button id="favorite-note" class="quiet-button" type="button" aria-pressed="false" title="收藏这篇笔记">☆ 收藏</button><button id="locate-note" class="quiet-button" type="button" title="展开目录并定位当前笔记" aria-label="在目录中定位当前笔记">定位</button><button id="edit-note" class="secondary-button" type="button" title="原地编辑（Ctrl+E）">编辑</button><button id="delete-note" class="quiet-button danger" type="button" title="移入回收站，之后可以恢复">删除</button></div></div>
+          <div class="reading-toolbar"><button id="back-to-list" class="quiet-button mobile-back" type="button">← 列表</button><button id="back-note-link" class="quiet-button" type="button" hidden>← 返回来源</button><div id="note-breadcrumb" class="breadcrumb"></div><div class="reading-actions"><button id="favorite-note" class="quiet-button" type="button" aria-pressed="false" title="收藏这篇笔记">☆ 收藏</button><button id="locate-note" class="quiet-button" type="button" title="展开目录并定位当前笔记" aria-label="在目录中定位当前笔记">定位</button><button id="edit-note" class="secondary-button" type="button" title="原地编辑（Ctrl+E）">编辑</button><button id="delete-note" class="quiet-button danger" type="button" title="移入回收站，之后可以恢复">删除</button></div></div>
           <div class="document-content"><img id="note-cover" class="note-cover" alt="笔记封面" hidden><span id="note-category" class="document-category"></span><h1 id="note-title" tabindex="-1"></h1><div id="note-body" class="note-body"></div>
             <section class="related-notes" aria-labelledby="related-notes-heading">
               <div class="related-notes-heading"><h2 id="related-notes-heading">相关笔记 <span id="related-notes-count"></span></h2><span class="related-notes-hint">与关系图中的关联同步</span></div>
@@ -149,6 +151,14 @@
   </main>
   <div id="workspace-message" class="workspace-message" role="status" aria-live="polite" hidden></div>
 
+  <dialog id="shortcuts-dialog" aria-labelledby="shortcuts-title">
+    <header class="dialog-heading">
+      <h2 id="shortcuts-title">键盘快捷键</h2>
+      <button id="close-shortcuts" class="icon-button" type="button" aria-label="关闭快捷键说明">×</button>
+    </header>
+    <div class="shortcut-groups" tabindex="-1"></div>
+    <footer><kbd>↑ ↓</kbd> 选择笔记或文件夹　<kbd>Enter</kbd> 打开　<kbd>Shift+F10</kbd> 操作菜单　<kbd>Esc</kbd> 关闭</footer>
+  </dialog>
   <dialog id="quick-dialog" aria-labelledby="quick-title">
     <div class="quick-heading"><label id="quick-title" for="quick-query">快速查找</label><span>全部笔记</span><button id="quick-close" type="button" class="icon-button" aria-label="关闭快速查找">×</button></div>
     <input type="search" id="quick-query" placeholder="输入标题或正文关键词" maxlength="1000" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="quick-results">

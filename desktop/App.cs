@@ -129,6 +129,11 @@ namespace StudyReviewDesktop
             menu.Items.Add(file);
             menu.Items.Add(CreateAiMenu());
             var help = new ToolStripMenuItem("帮助");
+            help.DropDownItems.Add("键盘快捷键…    F1", null, async (sender, e) => {
+                if (!checkingClose && view.CoreWebView2 != null)
+                    await view.CoreWebView2.ExecuteScriptAsync("window.workspace?.openShortcuts?.()");
+            });
+            help.DropDownItems.Add(new ToolStripSeparator());
             string preference = Path.Combine(this.directory, ".automatic-update-check");
             help.DropDownItems.Add("检查更新…", null, (sender, e) =>
             {

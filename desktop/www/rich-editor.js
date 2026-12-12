@@ -176,9 +176,14 @@ export function createRichEditor({ host, onChange = () => {}, onMessage = () => 
     moreToggle.title = open ? '收起更多正文格式（Esc）' : '展开更多正文格式';
     moreToggle.setAttribute('aria-label', moreToggle.title);
   }
-  moreFormats.addEventListener('keydown', event => {
-    if (event.key !== 'Escape' || event.isComposing) return;
-    event.preventDefault(); event.stopPropagation(); setMoreFormats(false);
+  // Pointer clicks leave focus in the text so the selection survives formatting.
+  dialog.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+    const menu = toolbar.querySelector('.editor-format-menu:popover-open');
+    if (!menu && moreFormats.hidden) return;
+    event.preventDefault(); event.stopPropagation();
+    if (menu) menu.hidePopover();
+    else setMoreFormats(false);
   });
   function imageIndex() {
     const blot = selectedImage?.isConnected ? Quill.find(selectedImage) : null;

@@ -35,7 +35,7 @@ function createMenu({ parent, label, className, canEdit, onCapture }) {
     if (event.target.closest('button')) event.preventDefault();
   });
   panel.addEventListener('keydown', event => {
-    if (event.isComposing) return;
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(true); }
     else if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
       const items = Array.from(panel.querySelectorAll('button:not(:disabled)'));

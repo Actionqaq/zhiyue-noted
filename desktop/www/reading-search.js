@@ -13,7 +13,7 @@ export function createReadingSearch({ getCards = () => [], onOpenLink = () => {}
   const linkLimit = 2000;
   let rendered = null, marks = [], current = -1, total = 0;
   let parsedAnswer = null, parsed = null, linkTargets = new Map(), dismissed = false;
-  let findOpen = false, composing = false, listHit = 0;
+  let findOpen = false, composing = false, listHit = 0, quickQuery = '';
   const linkNotice = document.createElement('p');
   linkNotice.className = 'muted'; linkNotice.hidden = true;
   linkNotice.textContent = '链接较多，仅前 2,000 处支持跳转。';
@@ -43,8 +43,8 @@ export function createReadingSearch({ getCards = () => [], onOpenLink = () => {}
     element.title = label; element.setAttribute('aria-label', label); element.addEventListener('click', action);
     controls.append(element); return element;
   }
-  const previous = button('↑', '上一处命中', () => move(-1));
-  const next = button('↓', '下一处命中', () => move(1));
+  const previous = button('↑', '上一处命中（Shift+F3）', () => move(-1));
+  const next = button('↓', '下一处命中（F3）', () => move(1));
   button('关闭', '关闭正文搜索高亮（Esc）', dismiss);
   const notice = document.createElement('span'); notice.className = 'reading-search-limit'; notice.hidden = true;
   bar.append(back, input, count, controls, notice);
@@ -96,7 +96,7 @@ export function createReadingSearch({ getCards = () => [], onOpenLink = () => {}
     findOpen = false; composing = false; input.value = ''; input.hidden = true; back.hidden = false;
   }
   function clear() {
-    resetFind(); removeHighlights(); rendered = null; dismissed = false; bar.hidden = true;
+    resetFind(); removeHighlights(); quickQuery = ''; rendered = null; dismissed = false; bar.hidden = true;
   }
   function dismiss() {
     const restoreFocus = bar.contains(document.activeElement);
@@ -183,9 +183,9 @@ export function createReadingSearch({ getCards = () => [], onOpenLink = () => {}
   function updateHighlights(index = 0) {
     const position = pane.scrollTop;
     removeHighlights();
-    const query = findOpen ? input.value : dismissed ? '' : rendered.query;
-    if (findOpen || rendered.field !== 'body') highlight(title, query);
-    if (findOpen || rendered.field !== 'title') highlight(body, query);
+    const query = findOpen ? input.value : dismissed ? '' : quickQuery || rendered.query;
+    if (findOpen || quickQuery || rendered.field !== 'body') highlight(title, query);
+    if (findOpen || quickQuery || rendered.field !== 'title') highlight(body, query);
     bar.hidden = !findOpen && !query;
     notice.hidden = total <= marks.length;
     notice.textContent = notice.hidden ? '' : `仅显示前 ${marks.length} 处，请缩小关键词范围。`;
@@ -193,6 +193,19 @@ export function createReadingSearch({ getCards = () => [], onOpenLink = () => {}
     pane.scrollTop = position;
   }
 
+  // A global search may span several keywords. Keep the folder list unfiltered.
+  function showQuickHits(query) {
+    if (!rendered) return;
+    resetFind();
+    quickQuery = query;
+    dismissed = false;
+    updateHighlights();
+    if (query) jump(0);
+  }
+  function step(direction) {
+    if (bar.hidden || !marks.length) return openFind();
+    move(direction);
+  }
   function openFind() {
     if (!rendered || detail.hidden || !pane.getClientRects().length) return false;
     if (!findOpen) {
@@ -232,6 +245,7 @@ export function createReadingSearch({ getCards = () => [], onOpenLink = () => {}
     const unchanged = rendered && Object.keys(values).every(key => values[key] === rendered[key]);
     if (unchanged && targets.size === linkTargets.size && [...targets].every(([id, label]) => linkTargets.get(id) === label)) return;
     if (!unchanged) { dismissed = false; listHit = 0; }
+    if (rendered?.id !== card.id || rendered?.query !== values.query) quickQuery = '';
     if (rendered?.id !== card.id) resetFind();
     const position = pane.scrollTop;
     linkTargets = targets;
@@ -254,5 +268,5 @@ export function createReadingSearch({ getCards = () => [], onOpenLink = () => {}
     if (findOpen && !pane.contains(event.target)) return;
     event.preventDefault(); dismiss();
   });
-  return { render, jumpToFirst, clear, openFind };
+  return { render, jumpToFirst, clear, openFind, showQuickHits, step };
 }

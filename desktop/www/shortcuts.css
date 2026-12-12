@@ -1,0 +1,21 @@
+#shortcut-help { display: flex; align-items: center; gap: 8px; padding: 6px 9px; margin: 5px 0 8px; font-size: 12px; }
+#shortcut-help kbd { background: var(--surface); }
+#shortcuts-dialog {
+  width: min(800px, calc(100vw - 40px));
+  max-height: calc(100dvh - 40px);
+  padding: 0;
+  border-radius: 14px;
+}
+#shortcuts-dialog[open] { display: flex; flex-direction: column; }
+#shortcuts-dialog .dialog-heading { margin: 0; padding: 18px 24px 14px; border-bottom: 1px solid var(--line); }
+#shortcuts-title { margin: 0; font-size: 19px; }
+.shortcut-groups { overflow: auto; padding: 18px 24px; display: grid; grid-template-columns: 1fr 1fr; gap: 20px 36px; }
+.shortcut-groups h3 { margin: 0 0 6px; font-size: 14px; color: var(--accent); }
+.shortcut-groups section > div { display: flex; gap: 10px; align-items: center; justify-content: space-between; font-size: 13px; line-height: 1.6; padding: 4px 0; }
+.shortcut-groups kbd, #shortcuts-dialog footer kbd { white-space: nowrap; font-size: 12px; color: var(--ink); }
+#shortcuts-dialog footer { border-top: 1px solid var(--line); padding: 12px 24px; font-size: 12px; line-height: 2.1; color: var(--muted); }
+:is(.note-button,.tree-note-button,.folder-open):focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.tree-note-button, .folder-open { scroll-margin-top: calc(var(--sidebar-nav-height, 0px) + 36px); }
+@media (max-width: 730px) {
+  .shortcut-groups { grid-template-columns: 1fr; }
+}
