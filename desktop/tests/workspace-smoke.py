@@ -74,6 +74,85 @@ def shutdown(process):
     ctypes.windll.user32.EnumWindows(send_close, 0)
     assert process.wait(timeout=6) == 0
 
+def check_graph_layout(page, snap):
+    q = page.locator
+    canvas = q('#graph-canvas-select')
+    tools = q('.knowledge-graph')
+
+    def button(label):
+        return tools.get_by_role('button', name=label, exact=True)
+
+    def content():
+        data = json.loads((vault / 'workspace.json').read_text(encoding='utf-8-sig'))
+        return data['notes'], data['folders'], data['relations']
+
+    def scene():
+        expect(button('按关联整理')).to_be_enabled()
+        expect(tools).not_to_have_class(re.compile('is-layout-transitioning'))
+        expect(q('.graph-edge.related')).to_have_count(1)
+        positions = q('.graph-node').evaluate_all("""nodes => Object.fromEntries(
+            nodes.map(n => [n.dataset.nodeKey, [n.style.left, n.style.top]]))""")
+        return positions, q('.graph-world').evaluate('el => el.style.transform')
+
+    original = content()
+    canvas.select_option(label='快捷键试用')
+    expect(q('.graph-node')).to_have_count(3)
+    expect(button('按关联整理')).to_be_enabled()
+    button('+').click()
+    before = scene()
+    button('按关联整理').click()
+    expect(button('恢复整理前')).to_be_visible()
+    vertical = scene()
+    assert vertical[0] != before[0] and vertical[1] != before[1]
+    button('按关联整理').click()
+    repeated = scene()
+    assert repeated == vertical, (vertical, repeated)
+    button('−').click()
+    assert scene()[1] != repeated[1]
+    button('居中全部').click()
+    assert scene() == repeated
+    button('恢复整理前').click()
+    expect(button('恢复整理前')).to_be_hidden()
+    assert scene() == before
+
+    button('横向').click()
+    expect(button('横向')).to_have_attribute('aria-pressed', 'true')
+    expect(button('按关联整理')).to_be_enabled()
+    tools.locator('.graph-folder-toggle').click()
+    expect(button('按关联整理')).to_be_disabled()
+    button('全部展开').click()
+    expect(tools).not_to_have_class(re.compile('is-fold-transitioning'))
+    expect(tools.locator('.graph-status')).not_to_be_empty()
+    button('按关联整理').click()
+    horizontal = scene()
+    assert horizontal[0] != vertical[0]
+    button('按关联整理').click()
+    assert scene() == horizontal
+    button('纵向').click()
+    expect(button('恢复整理前')).to_be_hidden()
+    assert scene() == before
+    canvas.select_option('all')
+    button('按关联整理').click()
+    global_positions, _ = scene()
+    assert len(global_positions) == len(original[0]) + len(original[1])
+    snap('graph-related')
+    button('居中全部').click()
+    assert scene()[0] == global_positions
+    assert q('.graph-stage').evaluate("""stage => {
+        const box = stage.getBoundingClientRect();
+        return [...stage.querySelectorAll('.graph-node')].every(node => {
+            const rect = node.getBoundingClientRect();
+            return rect.left >= box.left && rect.right <= box.right &&
+                rect.top >= box.top && rect.bottom <= box.bottom;
+        });
+    }""")
+    canvas.select_option(label='快捷键试用')
+    assert scene() == before
+    button('横向').click()
+    assert scene() == horizontal
+    assert content() == original
+    print('PASS: related layout, repeat, fit, restore, directions and independent canvases', flush=True)
+
 def check_shortcuts(page, click, snap):
     q = page.locator
     press = page.keyboard.press
@@ -166,6 +245,7 @@ def check_shortcuts(page, click, snap):
     expect(q('#review-view')).to_be_hidden()
     press('Control+2')
     expect(q('#graph-view')).to_be_visible()
+    check_graph_layout(page, snap)
     press('Control+1')
     expect(q('#files-view')).to_be_visible()
     press('F6')

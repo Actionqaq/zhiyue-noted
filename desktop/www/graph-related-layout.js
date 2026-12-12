@@ -195,6 +195,10 @@ function relax(points, edges) {
   }
 }
 
+function tooClose(a, b) {
+  return Math.abs(a.x - b.x) < 1.001 && Math.abs(a.y - b.y) < 1.001;
+}
+
 // Resolve the rectangles themselves; force convergence alone cannot guarantee gaps.
 function separate(points, order) {
   const buckets = new Map();
@@ -206,7 +210,7 @@ function separate(points, order) {
       if (!column) continue;
       for (let dy = -1; dy <= 1; dy++) {
         for (const other of column.get(y + dy) || []) {
-          if (Math.abs(p.x - other.x) < 1.001 && Math.abs(p.y - other.y) < 1.001) return false;
+          if (tooClose(p, other)) return false;
         }
       }
     }
@@ -231,11 +235,9 @@ function separate(points, order) {
   }
 }
 
-// Small canvases only: exchange occupied positions without enlarging their bounds.
-// Larger graphs keep the fast force layout; this extra search is capped at two swaps.
+// Score the same moves in both port orientations, staying within the original bounds.
 function refinePositions(points, edges, nodes, nodeWidth, nodeHeight) {
   const ids = [...points.keys()].sort((a, b) => a - b);
-  if (ids.length < 3 || ids.length > 32 || edges.length > 64 || !edges.some(([, , strength]) => strength === 1) || !ids.some(id => nodes[id].kind === 'folder')) return;
   const local = new Map(ids.map((id, index) => [id, index]));
   const links = edges.map(([a, b, strength]) => {
     // The weak edge is undirected in the force model, but the rendered arrow is parent -> child.
@@ -243,10 +245,14 @@ function refinePositions(points, edges, nodes, nodeWidth, nodeHeight) {
     return { a: local.get(a), b: local.get(b), related: strength === 1 };
   });
   const width = nodeWidth, height = nodeHeight, gapX = width + 52, gapY = height + 60;
-  const positions = [
-    ids.map(id => ({ x: points.get(id).x * gapX, y: points.get(id).y * gapY })),
-    ids.map(id => ({ x: points.get(id).y * gapX, y: points.get(id).x * gapY }))
-  ];
+  const coords = ids.map(id => points.get(id));
+  const positions = [[], []];
+  function place(i, point) {
+    coords[i] = point;
+    positions[0][i] = { x: point.x * gapX, y: point.y * gapY };
+    positions[1][i] = { x: point.y * gapX, y: point.x * gapY };
+  }
+  coords.forEach((point, i) => place(i, point));
 
   function segmentIntersects(a, b, box) {
     let enter = 0, leave = 1;
@@ -286,74 +292,155 @@ function refinePositions(points, edges, nodes, nodeWidth, nodeHeight) {
     for (let step = 0; step <= 24; step++) {
       const t = step / 24, u = 1 - t;
       const point = {
-        x: u ** 3 * from.x + 3 * u * u * t * control1.x + 3 * u * t * t * control2.x + t ** 3 * to.x,
-        y: u ** 3 * from.y + 3 * u * u * t * control1.y + 3 * u * t * t * control2.y + t ** 3 * to.y
+        x: u * u * u * from.x + 3 * u * u * t * control1.x + 3 * u * t * t * control2.x + t * t * t * to.x,
+        y: u * u * u * from.y + 3 * u * u * t * control1.y + 3 * u * t * t * control2.y + t * t * t * to.y
       };
-      if (step) length += Math.hypot(point.x - samples[step - 1].x, point.y - samples[step - 1].y);
+      if (step) {
+        const dx = point.x - samples[step - 1].x, dy = point.y - samples[step - 1].y;
+        length += Math.sqrt(dx * dx + dy * dy);
+      }
       samples.push(point);
     }
     return { samples, length,
       minX: Math.min(from.x, control1.x, control2.x, to.x), maxX: Math.max(from.x, control1.x, control2.x, to.x),
       minY: Math.min(from.y, control1.y, control2.y, to.y), maxY: Math.max(from.y, control1.y, control2.y, to.y) };
   }
-  function cache() {
-    return positions.map((positions, direction) => links.map(link => {
-      const curve = trace(link, positions, direction === 1);
-      curve.hits = positions.map((box, index) => index !== link.a && index !== link.b && intersects(curve, box));
-      curve.count = curve.hits.filter(Boolean).length;
-      return curve;
-    }));
-  }
-  function totals(curves) {
-    return curves.map(curves => curves.reduce((score, curve, index) => {
-      score.hits += curve.count; score.length += curve.length;
-      if (links[index].related) { score.related += curve.count; score.relatedLength += curve.length; }
-      return score;
-    }, { hits: 0, related: 0, length: 0, relatedLength: 0 }));
-  }
-  function swap(a, b) {
-    for (const positionsForDirection of positions) [positionsForDirection[a], positionsForDirection[b]] = [positionsForDirection[b], positionsForDirection[a]];
+  // Test 12 chords per curve and stop at the first crossing of a pair.
+  function crosses(u, v) {
+    if (u.minX > v.maxX || u.maxX < v.minX || u.minY > v.maxY || u.maxY < v.minY) return false;
+    for (let i = 2; i < u.samples.length; i += 2) {
+      const a = u.samples[i - 2], b = u.samples[i];
+      const left = Math.min(a.x, b.x), right = Math.max(a.x, b.x);
+      const top = Math.min(a.y, b.y), bottom = Math.max(a.y, b.y);
+      if (left > v.maxX || right < v.minX || top > v.maxY || bottom < v.minY) continue;
+      const dx = b.x - a.x, dy = b.y - a.y;
+      for (let j = 2; j < v.samples.length; j += 2) {
+        const c = v.samples[j - 2], d = v.samples[j];
+        if (Math.min(c.x, d.x) > right || Math.max(c.x, d.x) < left ||
+            Math.min(c.y, d.y) > bottom || Math.max(c.y, d.y) < top) continue;
+        const ex = d.x - c.x, ey = d.y - c.y, det = dx * ey - dy * ex;
+        if (Math.abs(det) < 1e-8) continue;
+        const t = ((c.x - a.x) * ey - (c.y - a.y) * ex) / det;
+        const s = ((c.x - a.x) * dy - (c.y - a.y) * dx) / det;
+        if (t >= 0 && t <= 1 && s >= 0 && s <= 1) return true;
+      }
+    }
+    return false;
   }
 
-  let curves = cache(), current = totals(curves);
-  const original = current;
-  if (current.every(score => score.hits === 0)) return;
-  for (let round = 0; round < 2; round++) {
-    let best = null;
-    for (let a = 0; a < ids.length; a++) for (let b = a + 1; b < ids.length; b++) {
-      if (nodes[ids[a]].kind !== 'folder' && nodes[ids[b]].kind !== 'folder') continue;
-      const scores = current.map(score => ({ ...score }));
-      swap(a, b);
-      for (let direction = 0; direction < 2; direction++) {
-        const shown = positions[direction];
-        for (let index = 0; index < links.length; index++) {
-          const link = links[index], old = curves[direction][index];
-          let hitChange, lengthChange = 0;
-          if (link.a === a || link.a === b || link.b === a || link.b === b) {
-            const next = trace(link, shown, direction === 1); let count = 0;
-            for (let k = 0; k < ids.length; k++) if (k !== link.a && k !== link.b && intersects(next, shown[k])) count++;
-            hitChange = count - old.count; lengthChange = next.length - old.length;
-          } else {
-            hitChange = Number(intersects(old, shown[a])) + Number(intersects(old, shown[b])) - Number(old.hits[a]) - Number(old.hits[b]);
-          }
-          scores[direction].hits += hitChange; scores[direction].length += lengthChange;
-          if (link.related) { scores[direction].related += hitChange; scores[direction].relatedLength += lengthChange; }
+  // For a trial move only the incident curves change. Other curves can gain
+  // or lose the moving card as an obstacle. A swap keeps their obstacles intact.
+  function measure(direction, before, a, b, oldBox) {
+    const boxes = positions[direction], curves = [];
+    let hits = 0, related = 0, length = 0, relatedLength = 0;
+    for (let i = 0; i < links.length; i++) {
+      const link = links[i];
+      let curve, count;
+      if (before && link.a !== a && link.b !== a && link.a !== b && link.b !== b) {
+        curve = before.curves[i];
+        count = curve.count;
+        if (oldBox) {
+          count += Number(intersects(curve, boxes[a])) - Number(intersects(curve, oldBox));
+          if (count !== curve.count) curve = { ...curve, count };
         }
+      } else {
+        curve = trace(link, boxes, direction === 1);
+        count = 0;
+        for (let k = 0; k < boxes.length; k++) if (k !== link.a && k !== link.b && intersects(curve, boxes[k])) count++;
+        curve.count = count;
       }
-      swap(a, b);
-      // Neither orientation may become more obstructed. Keep association groups compact.
-      if (scores.some((score, direction) => score.hits > current[direction].hits || score.related > original[direction].related
-        || score.length > original[direction].length * 1.1 || score.relatedLength > original[direction].relatedLength * 1.05)) continue;
-      const hits = scores[0].hits + scores[1].hits, length = scores[0].length + scores[1].length;
-      if (hits >= current[0].hits + current[1].hits) continue;
-      if (!best || hits < best.hits || (hits === best.hits && length < best.length)) best = { a, b, hits, length };
+      hits += count;
+      length += curve.length;
+      if (link.related) { related += count; relatedLength += curve.length; }
+      if (before && (hits > before.hits || related > before.related)) return null;
+      curves.push(curve);
     }
-    if (!best) break;
-    swap(best.a, best.b);
-    const before = points.get(ids[best.a]); points.set(ids[best.a], points.get(ids[best.b])); points.set(ids[best.b], before);
-    curves = cache(); current = totals(curves);
-    if (current.every(score => score.hits === 0)) break;
+    return { curves, hits, related, length, relatedLength };
   }
+
+  function crossings(score, before) {
+    // Reuse intersections between curves whose endpoints did not move.
+    const n = links.length;
+    const pairs = before ? before.pairs.slice() : new Uint8Array(n * n);
+    const changed = i => !before || score.curves[i].samples !== before.curves[i].samples;
+    let count = before?.cross ?? 0;
+    for (let i = 0; i < n; i++) {
+      if (!changed(i)) continue;
+      const u = links[i];
+      for (let j = 0; j < n; j++) {
+        if (j === i || (j < i && changed(j))) continue;
+        const v = links[j];
+        if (u.a === v.a || u.a === v.b || u.b === v.a || u.b === v.b) continue;
+        const index = Math.min(i, j) * n + Math.max(i, j);
+        const hit = Number(crosses(score.curves[i], score.curves[j]));
+        count += hit - pairs[index];
+        pairs[index] = hit;
+      }
+    }
+    score.pairs = pairs;
+    return count;
+  }
+
+  function evaluate(before, a, b, old) {
+    const scores = [];
+    let cost = 0;
+    for (let direction = 0; direction < 2; direction++) {
+      const score = measure(direction, before?.scores[direction], a, b, old?.[direction]);
+      if (!score) return null;
+      if (before) {
+        const base = initial.scores[direction];
+        if (score.length > base.length * 1.1 || score.relatedLength > base.relatedLength * 1.05) return null;
+      }
+      scores.push(score);
+    }
+    // Keep either orientation from trading new obstructions or crossings for
+    // gains in the other. Give extra weight to obscured manual relationships.
+    for (const [direction, score] of scores.entries()) {
+      score.cross = crossings(score, before?.scores[direction]);
+      if (before && score.cross > before.scores[direction].cross) return null;
+      cost += 6 * score.hits + 6 * score.related + 2 * score.cross;
+    }
+    // Prefer folder arrows pointing toward their children over bending back.
+    for (const link of links) if (!link.related && coords[link.a].y >= coords[link.b].y) cost++;
+    return { scores, cost, length: scores[0].length + scores[1].length };
+  }
+
+  const initial = evaluate();
+  if (!initial.cost) return;
+  let current = initial;
+  const xs = coords.map(p => p.x), ys = coords.map(p => p.y);
+  const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+
+  function better(candidate, best) {
+    return candidate && (candidate.cost < best.cost || (candidate.cost === best.cost && candidate.length < best.length - 1));
+  }
+  // Fixed coarse-to-fine sweeps keep results independent of machine speed.
+  for (const step of [.55, .3, .15]) {
+    for (let a = 0; a < ids.length && current.cost; a++) {
+      const p = coords[a], old = positions.map(boxes => boxes[a]);
+      let best = current, target = p, other;
+      for (let b = a + 1; b < ids.length; b++) {
+        const q = coords[b];
+        if (Math.abs(p.x - q.x) > 2.2 || Math.abs(p.y - q.y) > 2.2) continue;
+        place(a, q); place(b, p);
+        const candidate = evaluate(current, a, b);
+        place(a, p); place(b, q);
+        if (better(candidate, best)) { best = candidate; target = q; other = b; }
+      }
+      for (const dx of [-step, 0, step]) for (const dy of [-step, 0, step]) {
+        const q = { x: p.x + dx, y: p.y + dy };
+        if ((!dx && !dy) || q.x < minX || q.x > maxX || q.y < minY || q.y > maxY) continue;
+        if (coords.some((r, i) => i !== a && tooClose(q, r))) continue;
+        place(a, q);
+        const candidate = evaluate(current, a, undefined, old);
+        if (better(candidate, best)) { best = candidate; target = q; other = undefined; }
+      }
+      place(a, target);
+      if (other !== undefined) place(other, p);
+      current = best;
+    }
+  }
+  ids.forEach((id, i) => points.set(id, coords[i]));
 }
 
 export function arrangeRelatedNodes(items, relations, { direction = 'vertical', nodeWidth = 212, nodeHeight = 76 } = {}) {
@@ -368,6 +455,9 @@ export function arrangeRelatedNodes(items, relations, { direction = 'vertical', 
   for (const relation of relations) edge(byKey.get(`note:${relation.sourceId}`), byKey.get(`note:${relation.targetId}`), 1);
   // Stable accumulation order also makes reversed/duplicate input edges identical.
   for (const list of [neighbors, related]) for (let i = 0; i < list.length; i++) list[i] = new Map([...list[i]].sort((a, b) => a[0] - b[0]));
+  // Bound pairwise curve checks across the whole canvas, including many medium
+  // groups. A fixed budget (one 112-edge group) keeps repeat layouts deterministic.
+  let pairBudget = 112 ** 2;
   const groups = components(ids, neighbors).map(component => {
     const edges = component.flatMap(a => [...neighbors[a]].filter(([b]) => a < b).map(([b, weight]) => [a, b, weight]));
     const hierarchyOnly = edges.length && edges.every(([, , weight]) => weight < 1);
@@ -392,7 +482,10 @@ export function arrangeRelatedNodes(items, relations, { direction = 'vertical', 
     const points = radialGroups(components(component, related).map(group => radialSeed(group, related)));
     relax(points, edges);
     separate(points, [...component].sort((a, b) => related[b].size - related[a].size || a - b));
-    refinePositions(points, edges, nodes, nodeWidth, nodeHeight);
+    if (component.length >= 3 && component.length <= 64 && edges.length ** 2 <= pairBudget) {
+      pairBudget -= edges.length ** 2;
+      refinePositions(points, edges, nodes, nodeWidth, nodeHeight);
+    }
     return centered(points);
   });
   const packed = packComponents(groups);

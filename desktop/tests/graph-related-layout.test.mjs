@@ -170,7 +170,7 @@ test('unlinked siblings leave the three related chains recognizable within their
       const outside = chain.flatMap(a => others.map(b => distance(a, b)));
       assert.ok(average(inside) < .65 * average(outside));
     }
-    assert.ok(countCurveObstructions(nodes, relations, points, direction) <= 10);
+    assert.ok(countCurveObstructions(nodes, relations, points, direction) <= 5);
     assertSeparated(points);
   }
 });
@@ -230,6 +230,19 @@ test('a thousand nodes including dense stars, cycles, and disconnected notes do 
   assertSeparated(points);
 });
 
+test('many independent folder graphs stay deterministic when sharing the refinement budget', () => {
+  const nodes = [], links = [];
+  for (let group = 0; group < 16; group++) {
+    const parentId = group + 1, first = 63 * group + 1;
+    nodes.push(folder(parentId), ...Array.from({ length: 63 }, (_, i) => ({ ...note(first + i), parentId })));
+    links.push(relation(first, first + 1));
+  }
+  const points = arrange(nodes, links);
+  assert.equal(points.size, 1024);
+  assert.deepEqual(arrange(nodes.toReversed(), links.toReversed()), points);
+  assertSeparated(points);
+});
+
 test('a thousand-node chain and closed ring remain finite, within canvas bounds, and separated', () => {
   const nodes = Array.from({ length: 1000 }, (_, index) => note(index + 1));
   const chain = nodes.slice(1).map(node => relation(node.itemId - 1, node.itemId));
@@ -252,7 +265,7 @@ const libraryRelations = [[13, 14], [13, 15], [15, 20], [16, 21], [17, 18], [18,
   [20, 29], [21, 22], [22, 23], [23, 28], [24, 28], [26, 27], [28, 29]].map(([a, b]) => relation(a, b));
 
 // Independently sample the SVG's settled cubic curves, including folder and note-link ports.
-function countCurveObstructions(nodes, relations, points, direction) {
+function countCurveObstructions(nodes, relations, points, direction, curves) {
   const width = 212, height = 76;
   const side = port => direction === 'horizontal'
     ? { in: 'left', out: 'right', left: 'top', right: 'bottom' }[port]
@@ -279,6 +292,7 @@ function countCurveObstructions(nodes, relations, points, direction) {
       return { x: u ** 3 * a.x + 3 * u ** 2 * t * c.x + 3 * u * t ** 2 * d.x + t ** 3 * b.x,
         y: u ** 3 * a.y + 3 * u ** 2 * t * c.y + 3 * u * t ** 2 * d.y + t ** 3 * b.y };
     });
+    curves?.push({ ...edge, path: [a, ...samples.filter((_, i) => (i + 1) % 8 === 0), b] });
     for (const node of nodes) {
       if (node.key === edge.source || node.key === edge.target) continue;
       const rect = points.get(node.key);
@@ -288,11 +302,53 @@ function countCurveObstructions(nodes, relations, points, direction) {
   return count;
 }
 
+// Count intersecting pairs, ignoring edges with a shared endpoint. Use a finer
+// polyline than the layout search and an independent orientation test.
+function crossingPairs(curves) {
+  const side = (a, b, p) => (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+  function cross(u, v) {
+    if (u.source === v.source || u.source === v.target || u.target === v.source || u.target === v.target) return false;
+    for (let i = 1; i < u.path.length; i++) {
+      const a = u.path[i - 1], b = u.path[i];
+      for (let j = 1; j < v.path.length; j++) {
+        const c = v.path[j - 1], d = v.path[j];
+        if (side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0) return true;
+      }
+    }
+    return false;
+  }
+  let count = 0;
+  for (let i = 0; i < curves.length; i++) for (let j = 0; j < i; j++) if (cross(curves[i], curves[j])) count++;
+  return count;
+}
+
+for (const direction of ['vertical', 'horizontal']) {
+  test(`mixed chains, cycle, hub and unlinked notes stay legible beyond 32 nodes (${direction})`, () => {
+    const nodes = [folder(1), ...Array.from({ length: 5 }, (_, i) => folder(i + 2, 1)),
+      ...Array.from({ length: 36 }, (_, i) => ({ ...note(i + 1), parentId: 2 + i % 5 }))];
+    const chain = ids => ids.slice(1).map((id, i) => relation(ids[i], id));
+    const links = [
+      ...chain([1, 6, 11, 16, 21, 26]), ...chain([2, 3, 4, 5, 7, 2]),
+      ...[12, 13, 14, 15, 17].map(id => relation(8, id)),
+      ...chain([9, 10, 18, 19, 20, 22, 23, 24, 25, 27, 28]),
+      relation(6, 7), relation(13, 22), relation(17, 26)
+    ];
+    const points = arrange(nodes, links, { direction });
+    const curves = [];
+    const hits = countCurveObstructions(nodes, links, points, direction, curves);
+    const pairs = crossingPairs(curves);
+    // v0.2.2 produced 24–25 obstructions and 67–68 intersecting pairs here.
+    assert.ok(hits <= 14, `found ${hits} obstructions`);
+    assert.ok(pairs <= 56, `found ${pairs} intersecting pairs`);
+    assertSeparated(points);
+  });
+}
+
 for (const direction of ['vertical', 'horizontal']) {
   test(`mixed folder and note relationships limit curves crossing unrelated cards (${direction})`, () => {
     const points = arrange(libraryNodes, libraryRelations, { direction });
     const obstructions = countCurveObstructions(libraryNodes, libraryRelations, points, direction);
-    assert.ok(obstructions <= 5, `expected at most 5 curve/node obstructions, found ${obstructions}`);
+    assert.ok(obstructions <= 3, `expected at most 3 curve/node obstructions, found ${obstructions}`);
     assertSeparated(points);
   });
 }

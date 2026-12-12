@@ -739,7 +739,7 @@ export function createGraphView(container, options = {}) {
     fitButton.disabled = loading || saving || mutating || !nodes.size;
     findButton.disabled = loading || !nodes.size;
     reloadButton.disabled = loading || mutating || saving;
-    retryButton.hidden = !dirtyPositions.size;
+    retryButton.hidden = saving || !dirtyPositions.size;
     retryButton.disabled = !layoutReady || loading || saving || mutating;
     removeButton.disabled = loading || mutating || saving || (selectedEdge?.type === 'related' && !relationsReady);
     root.classList.toggle('graph-busy', mutating);
@@ -1454,9 +1454,12 @@ export function createGraphView(container, options = {}) {
       for (const [id, point] of moved) markPosition(id, point);
       render();
     }
+    // A pending retry or fold notice would shrink the stage until the save completes.
+    if (dirtyPositions.size) message('');
+    const pendingSave = savePositions();
     fitToView(false, related);
     animateLayout(before);
-    await savePositions();
+    await pendingSave;
   }
 
   async function restoreArrangement() {
