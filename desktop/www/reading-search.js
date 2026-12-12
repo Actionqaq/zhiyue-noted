@@ -139,8 +139,13 @@ export function createReadingSearch({ getCards = () => [], onOpenLink = () => {}
       }
       if (element.nodeType !== Node.ELEMENT_NODE) return;
       if (element.tagName === 'IMG' || element.tagName === 'BR') { text += '\n'; return; }
+      if (element.classList.contains('ql-formula')) {
+        const formula = '$' + element.dataset.value + '$';
+        runs.push({ node: element, start: text.length, end: text.length + formula.length, formula: true });
+        text += formula; return;
+      }
       for (const child of element.childNodes) collect(child);
-      if (/^(P|DIV|H[1-6]|LI|BLOCKQUOTE|PRE)$/.test(element.tagName) && !text.endsWith('\n')) text += '\n';
+      if (/^(P|DIV|H[1-6]|LI|BLOCKQUOTE|PRE|TD)$/.test(element.tagName) && !text.endsWith('\n')) text += '\n';
     }
     for (const child of element.childNodes) collect(child);
     const result = searchRanges(text, query, limit - marks.length, { literal: findOpen });
@@ -149,6 +154,14 @@ export function createReadingSearch({ getCards = () => [], onOpenLink = () => {}
     for (const run of runs) {
       while (result.ranges[rangeIndex]?.end <= run.start) rangeIndex++;
       if (!result.ranges[rangeIndex] || result.ranges[rangeIndex].start >= run.end) continue;
+      if (run.formula) {
+        // Keep KaTeX markup intact even when the query matches part of the source.
+        const mark = document.createElement('mark');
+        mark.className = 'search-hit reading-search-hit';
+        run.node.replaceWith(mark); mark.append(run.node);
+        for (let i = rangeIndex; result.ranges[i]?.start < run.end; i++) groups[i].push(mark);
+        continue;
+      }
       const fragment = document.createDocumentFragment();
       let cursor = run.start;
       while (cursor < run.end) {

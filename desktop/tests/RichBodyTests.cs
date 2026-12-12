@@ -92,6 +92,53 @@ class RichBodyTests
         var draft = Send(new FileStore(draftPath), "GET", "/editor-draft", null, 200);
         Check(Convert.ToInt32(draft["version"]) == 3 && ((string)draft["richBody"]).Contains("240.25"), "Draft geometry and its explicit format version survive restart");
     }
+    static void StudyBlocks(string root)
+    {
+        var path = Path.Combine(root, "study-blocks");
+        var store = new FileStore(path);
+        var code = new Dictionary<string, object> { { "code-block", true } };
+        var formula = new { insert = new { formula = @"\frac{x}{2}" } };
+        var original = Delta(Text("值为"), formula, Text("\n"), Text("if (x < 3)"), Text("\n", code),
+            Text("  return x;"), Text("\n", code), Text("甲"), Text("\n", new { table = "row-a" }),
+            Text("乙"), Text("\n", new { table = "row-a" }), Text("\n\n", new { table = "row-b" }), Text("结束\n"));
+        var saved = Send(store, "POST", "/cards", Note(original), 201);
+        var rich = (string)saved["richBody"];
+        Check((string)saved["answer"] == "值为$\\frac{x}{2}$\nif (x < 3)\n  return x;\n甲\n乙\n\n\n结束", "Study blocks retain searchable text and formula source");
+        Check(!RichBody.ImageIds(rich).Any(), "Formulas are not treated as images");
+        Check(RichBody.StorageVersion(Delta(formula)) == 4 && RichBody.StorageVersion(Delta(Text("\n", code))) == 4 &&
+            RichBody.StorageVersion(Delta(Text("\n", new { table = "row-x" }))) == 4, "All three new formats require version four");
+        Check(Json.Deserialize<FileStore.Workspace>(File.ReadAllText(Path.Combine(path, "workspace.json"))).version == 4, "New study blocks guard the workspace");
+        Check((string)Send(new FileStore(path), "GET", "/cards/1", null, 200)["richBody"] == rich, "Study blocks survive reopening");
+        var snapshot = (FileStore.ReadingSnapshot)store.PrepareReadingExport(Body(new { scope = "all" })).body;
+        string html = ReadingExport.Render(snapshot);
+        Check(html.Contains("<pre><code>if (x &lt; 3)\n  return x;</code></pre>"), "Code blocks escape HTML and preserve indentation");
+        Check(html.Contains("<table><tbody><tr><td>甲</td><td>乙</td></tr><tr><td><br></td><td><br></td></tr></tbody></table>"), "Table groups rows and empty cells");
+        Check(html.Contains(@"$\frac{x}{2}$"), "Formula markup contains its source");
+        var payload = ReadingImport.ParseHtml(html);
+        var receiver = new FileStore(Path.Combine(path, "receiver"));
+        Check(payload.version == 4 && receiver.ImportReading(payload).status == 201, "Study blocks round trip via reading export");
+        Check((string)Send(receiver, "GET", "/cards/1", null, 200)["richBody"] == rich, "Import preserves formulas and study blocks");
+        payload.version = 3;
+        Check(receiver.ValidateReadingImport(payload).status == 400, "Version three cannot contain study blocks");
+        string hostile = Delta(new { insert = new { formula = "<svg onload=alert(1)>" } });
+        string escaped = RichBody.RenderHtml(hostile, new Dictionary<long, FileStore.Note>(), new Dictionary<string, string>());
+        Check(escaped.Contains("&lt;svg") && !escaped.Contains("<svg"), "Formula source remains inert in HTML");
+        bool rejected = false;
+        try { RichBody.EditText(rich, false, "frac", "sqrt"); } catch (InvalidDataException) { rejected = true; }
+        Check(rejected, "Text replacements cannot split formulas");
+        Check(RichBody.ToAnswer(RichBody.EditText(rich, false, "结束", "完成")).EndsWith("完成"), "Edits after formulas resolve the correct text offset");
+        foreach (string invalid in new[] {
+            Delta(new { insert = new { formula = " " } }), Delta(new { insert = new { formula = "a\nb" } }),
+            Delta(new { insert = new { formula = new string('x', 2049) } }), Delta(new { insert = new { formula = 123 } }),
+            Delta(new { insert = new { formula = "x", image = "body-00000000000000000000000000000000.png" } }),
+            Delta(new { insert = new { formula = "x" }, attributes = new { noteLink = 1 } }),
+            Delta(Text("\n", new { table = "<td>" })), Delta(Text("bad", new { table = "row-a" })),
+            Delta(Text(new string('\n', 65), new { table = "row-a" })), Delta(Text("not a newline", code)),
+            Delta(formula, Text("\n", code)), Delta(Text("link", new { noteLink = 1 }), Text("\n", code)),
+            Delta(Text("\n", new Dictionary<string, object> { { "code-block", true }, { "table", "row-a" } }))
+        }) Send(store, "PUT", "/cards/1", Note(invalid), 400);
+        Check((string)Send(new FileStore(path), "GET", "/cards/1", null, 200)["richBody"] == rich, "Rejected new formats leave the old document intact");
+    }
     static void Main()
     {
         string root = Path.Combine(Path.GetTempPath(), "zhiyue-rich-" + Guid.NewGuid().ToString("N"));
@@ -187,6 +234,7 @@ class RichBodyTests
             Send(store, "PUT", "/cards/" + id, Note(null, "显式改回纯文本"), 200);
             Check(Send(store, "GET", "/cards/" + id, null, 200)["richBody"] == null, "Explicit null allows a deliberate plain-text replacement");
             FloatingImages(root);
+            StudyBlocks(root);
             Console.WriteLine("PASS " + checks + " rich body checks");
         } catch (Exception error) { Console.Error.WriteLine(error); Environment.ExitCode = 1; }
         finally {

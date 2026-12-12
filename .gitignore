@@ -9,6 +9,9 @@ output/
 desktop/data/
 workspace.json
 workspace.json.*
+editor-draft*.json
+.zhiyue-ai/
+.automatic-update-check
 *.WebView2/
 .env
 .env.*

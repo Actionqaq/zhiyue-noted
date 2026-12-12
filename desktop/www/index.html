@@ -25,6 +25,8 @@
   <link rel="stylesheet" href="editor-image-controls.css">
   <link rel="stylesheet" href="panel-sizing.css">
   <link rel="stylesheet" href="dialog-sizing.css">
+  <link rel="stylesheet" href="drafts.css">
+  <link rel="stylesheet" href="library.css">
 </head>
 <body>
   <header class="app-header">
@@ -45,7 +47,10 @@
     <aside id="app-sidebar" class="sidebar" aria-label="文件夹与笔记">
       <div class="sidebar-nav">
       <div class="sidebar-heading"><span class="eyebrow">我的知识库</span><button id="new-folder" class="icon-button" type="button" title="在当前文件夹中新建文件夹" aria-label="新建文件夹">＋</button></div>
+      <button id="quick-open" type="button" class="folder-shortcut" aria-haspopup="dialog" aria-keyshortcuts="Control+P"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>快速查找 <kbd>Ctrl P</kbd></button>
       <button id="all-notes" class="folder-shortcut selected" type="button"><span aria-hidden="true">▤</span> 全部笔记 <span id="total-count" class="item-count">0</span></button>
+      <button id="favorites" type="button" class="folder-shortcut"><span aria-hidden="true">☆</span>我的收藏 <span id="favorites-count" class="item-count">0</span></button>
+      <button id="recent" type="button" class="folder-shortcut"><span aria-hidden="true">◷</span>最近打开 <span id="recent-count" class="item-count">0</span></button>
       <button id="unfiled-notes" class="folder-shortcut" type="button"><span aria-hidden="true">◇</span> 未归类 <span id="unfiled-count" class="item-count">0</span></button>
       <div class="folder-section-heading"><span>目录</span><div class="directory-actions"><button id="reload-button" class="icon-button" type="button" title="重新读取" aria-label="重新读取">↻</button></div></div>
       <div id="root-drop" class="root-drop" tabindex="0">拖入此处，移至顶层</div>
@@ -78,9 +83,24 @@
       </section>
 
       <section class="reading-pane" aria-label="笔记正文" tabindex="-1">
-        <div id="reading-empty" class="reading-empty"><span class="empty-mark" aria-hidden="true">知</span><h2>给思考一点空间</h2><p>选择一篇笔记，或从一个新想法开始。</p><button id="empty-create" class="text-button" type="button">写一篇新笔记 ↗</button></div>
+        <div id="reading-empty" class="reading-empty">
+          <div class="start-writing">
+            <img src="zhiyue-icon.png" width="56" height="56" alt="">
+            <h2 id="start-heading">选择一篇笔记开始阅读</h2>
+            <p id="start-hint">按 Ctrl + P 可以在整个知识库里快速查找。</p>
+            <div class="start-actions">
+              <button id="empty-create" class="primary-button" type="button">新建笔记</button>
+              <button id="empty-import" class="secondary-button" type="button">导入知页 HTML</button>
+            </div>
+            <div class="first-steps" hidden>
+              <p><kbd>Ctrl N</kbd>随时新建，未完成的内容会留在草稿箱。</p>
+              <p><kbd>Ctrl P</kbd>按标题或正文查找，回车直接打开。</p>
+              <p><kbd>Ctrl S</kbd>保存到本机，所有笔记都可以离线阅读。</p>
+            </div>
+          </div>
+        </div>
         <article id="note-detail" hidden>
-          <div class="reading-toolbar"><button id="back-to-list" class="quiet-button mobile-back" type="button">← 列表</button><button id="back-note-link" class="quiet-button" type="button" hidden>← 返回引用处</button><div id="note-breadcrumb" class="breadcrumb"></div><div class="reading-actions"><button id="locate-note" class="quiet-button" type="button" title="展开目录并定位当前笔记" aria-label="在目录中定位当前笔记">定位</button><button id="edit-note" class="quiet-button" type="button">编辑</button><button id="delete-note" class="quiet-button danger" type="button">删除</button></div></div>
+          <div class="reading-toolbar"><button id="back-to-list" class="quiet-button mobile-back" type="button">← 列表</button><button id="back-note-link" class="quiet-button" type="button" hidden>← 返回引用处</button><div id="note-breadcrumb" class="breadcrumb"></div><div class="reading-actions"><button id="favorite-note" class="quiet-button" type="button" aria-pressed="false" title="收藏这篇笔记">☆ 收藏</button><button id="locate-note" class="quiet-button" type="button" title="展开目录并定位当前笔记" aria-label="在目录中定位当前笔记">定位</button><button id="edit-note" class="secondary-button" type="button" title="原地编辑（Ctrl+E）">编辑</button><button id="delete-note" class="quiet-button danger" type="button" title="移入回收站，之后可以恢复">删除</button></div></div>
           <div class="document-content"><img id="note-cover" class="note-cover" alt="笔记封面" hidden><span id="note-category" class="document-category"></span><h1 id="note-title" tabindex="-1"></h1><div id="note-body" class="note-body"></div>
             <section class="related-notes" aria-labelledby="related-notes-heading">
               <div class="related-notes-heading"><h2 id="related-notes-heading">相关笔记 <span id="related-notes-count"></span></h2><span class="related-notes-hint">与关系图中的关联同步</span></div>
@@ -124,9 +144,17 @@
   </main>
   <div id="workspace-message" class="workspace-message" role="status" aria-live="polite" hidden></div>
 
+  <dialog id="quick-dialog" aria-labelledby="quick-title">
+    <div class="quick-heading"><label id="quick-title" for="quick-query">快速查找</label><span>全部笔记</span><button id="quick-close" type="button" class="icon-button" aria-label="关闭快速查找">×</button></div>
+    <input type="search" id="quick-query" placeholder="输入标题或正文关键词" maxlength="1000" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="quick-results">
+    <p id="quick-summary" role="status"></p>
+    <div id="quick-results" role="listbox" aria-label="匹配的笔记"></div>
+    <footer><kbd>↑ ↓</kbd>选择 <kbd>Enter</kbd>打开 <kbd>Esc</kbd>关闭</footer>
+  </dialog>
+
   <dialog id="editor-dialog" class="editor-dialog" aria-labelledby="editor-heading">
     <form id="note-form" class="note-form">
-      <header class="editor-toolbar"><div><div class="editor-heading-row"><span id="editor-heading" class="eyebrow">新建笔记</span><span id="editor-save-state" class="editor-save-state" data-state="unsaved" role="status" aria-live="polite">未保存</span></div><p id="editor-location" class="breadcrumb"></p></div><button id="close-editor" class="icon-button" type="button" aria-label="关闭编辑器">×</button></header>
+      <header class="editor-toolbar"><div><div class="editor-heading-row"><span id="editor-heading" class="eyebrow">新建笔记</span><span id="editor-save-state" class="editor-save-state" data-state="unsaved" role="status" aria-live="polite">未保存</span></div><p id="editor-location" class="breadcrumb"></p></div><div class="editor-controls"><button type="button" id="expand-editor" class="quiet-button" hidden>放大编辑</button><button id="close-editor" class="icon-button" type="button" aria-label="关闭编辑器" title="关闭并保留正文草稿（Esc）">×</button></div></header>
       <fieldset id="editor-fields" class="editor-fields"><label class="sr-only" for="title-input">笔记标题</label><textarea id="title-input" class="title-input" rows="1" maxlength="500" placeholder="为这个想法起个名字" required></textarea><div id="body-input" class="body-input" aria-describedby="body-size"></div>
         <details id="editor-more" class="editor-more"><summary>更多设置 <span>分类、封面、相关笔记</span></summary><div class="more-grid">
           <div class="setting-field category-picker"><label for="category-select">分类</label><select id="category-select" aria-describedby="category-hint"></select><label id="new-category-field" class="setting-field" hidden>新分类名称<input id="category-input" maxlength="100" value="未分类" placeholder="例如：Java 基础" autocomplete="off"></label><small id="category-hint">用于筛选笔记，不改变文件夹归属。</small></div>
@@ -143,7 +171,7 @@
     <div class="settings-action"><button id="settings-export-reading" class="secondary-button" type="button" aria-describedby="settings-export-hint">发给别人阅读</button>
       <p id="settings-export-hint" class="muted">选择要分享的笔记，导出为可用浏览器打开的 HTML。复习记录、草稿和画布位置仅随整库备份保存。</p></div>
     <div class="settings-action"><button id="settings-backup" class="secondary-button" type="button" aria-describedby="settings-backup-hint">备份或换电脑</button>
-      <p id="settings-backup-hint" class="muted">选择数据目录以外的位置，保存整个知识库，包括笔记、图片、关联、复习记录和草稿。</p></div>
+      <p id="settings-backup-hint" class="muted">选择数据目录以外的位置，保存整个知识库，包括笔记、图片、关联、复习记录、草稿和回收站。</p></div>
     <details class="settings-migration"><summary>怎样在新电脑恢复备份？</summary>
       <ol class="muted"><li>把生成的整个备份文件夹复制到新电脑。</li><li>在新电脑打开知页，从“本地保存”查看数据目录，然后退出知页。</li><li>把原数据目录改名留作备份，并在原位置新建同名空目录。</li><li>把备份文件夹内的全部内容复制到新建的空目录。重新打开知页，核对笔记、复习记录和图片。</li></ol></details>
     <p id="settings-action-status" class="form-message" role="status" aria-live="polite"></p>
@@ -157,6 +185,7 @@
       <div class="dialog-actions"><button id="cancel-move" class="quiet-button" type="button">取消</button><button id="confirm-move" class="primary-button" type="submit">移动</button></div>
     </form>
   </dialog>
+  <script src="vendor/katex/katex.min.js"></script>
   <script src="vendor/quill.js"></script>
   <script type="module" src="workspace.js"></script>
 </body>

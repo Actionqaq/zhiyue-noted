@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <UseWindowsForms>true</UseWindowsForms>
+    <AutomaticallyUseReferenceAssemblyPackages>false</AutomaticallyUseReferenceAssemblyPackages>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System.Web.Extensions" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.Net.Http" />
+    <Compile Include="../FileStore.cs" />
+    <Compile Include="../ReadingImport.cs" />
+    <Compile Include="../RichBody.cs" />
+    <Compile Include="../WindowFrame.cs" />
+    <Compile Include="../AiNotes.cs" />
+    <Compile Include="../AiWorkspace.cs" />
+    <Compile Include="../AiCodex.cs" />
+    <Compile Include="../AiReviewDialog.cs" />
+    <Compile Include="../AiAssistant.cs" />
+    <Compile Include="../AiAssistantDialog.cs" />
+    <Compile Include="AiTests.cs" />
+  </ItemGroup>
+</Project>

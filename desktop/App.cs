@@ -58,7 +58,12 @@ namespace StudyReviewDesktop
                         AppDialog.Show(null, "这个知识库已经打开，请切换到已有窗口。", "知识库已打开");
                         return 0;
                     }
-                    try { Application.Run(new WorkspaceWindow(directory, debugPort)); }
+                    try
+                    {
+                        var window = new WorkspaceWindow(directory, debugPort);
+                        Application.Run(window);
+                        window.StartConfirmedUpdate();
+                    }
                     finally { instance.ReleaseMutex(); }
                 }
                 return 0;
@@ -71,7 +76,7 @@ namespace StudyReviewDesktop
         }
     }
 
-    internal sealed class WorkspaceWindow : Form
+    internal sealed partial class WorkspaceWindow : Form
     {
         private readonly string directory;
         private readonly int debugPort;
@@ -85,6 +90,8 @@ namespace StudyReviewDesktop
         private bool checkingClose;
         private bool darkTheme;
         private UpdateDialog updateDialog;
+        private byte[] pendingInstaller;
+        private UpdateCheck.Package pendingPackage;
         private bool exportingReading;
         private bool backingUp;
         private bool previewingImport;
@@ -122,11 +129,18 @@ namespace StudyReviewDesktop
             menu.Items.Add(file);
             menu.Items.Add(CreateAiMenu());
             var help = new ToolStripMenuItem("帮助");
+            string preference = Path.Combine(this.directory, ".automatic-update-check");
             help.DropDownItems.Add("检查更新…", null, (sender, e) =>
             {
                 if (checkingClose || mayClose) return;
                 if (updateDialog != null && !updateDialog.IsDisposed) { updateDialog.Activate(); return; }
-                updateDialog = new UpdateDialog(darkTheme);
+                updateDialog = new UpdateDialog(darkTheme, preference, (bytes, package) =>
+                {
+                    if (checkingClose || mayClose) return;
+                    pendingInstaller = bytes;
+                    pendingPackage = package;
+                    Close();
+                });
                 updateDialog.Show(this);
             });
             menu.Items.Add(help);
@@ -134,7 +148,16 @@ namespace StudyReviewDesktop
             MainMenuStrip = menu;
             ApplyTheme(darkTheme);
             SystemColorsChanged += (sender, e) => ApplyTheme(darkTheme);
-            Shown += async (sender, e) => await Initialize();
+            Shown += async (sender, e) =>
+            {
+                await Initialize();
+                try
+                {
+                    Version newer = await UpdateDialog.CheckOnStartup(preference);
+                    if (!IsDisposed && newer != null) help.Text = "帮助 · 有更新 v" + newer;
+                }
+                catch (Exception) { /* Offline startup never requires an update check. */ }
+            };
             FormClosing += async (sender, e) =>
             {
                 if (mayClose || view.CoreWebView2 == null) return;
@@ -146,12 +169,21 @@ namespace StudyReviewDesktop
                 menu.Enabled = false;
                 try
                 {
-                    // Stop accepting new commands, then let every accepted write finish before closing.
+                    // Let the editor drain its draft queue before acquiring the native write lock.
+                    var core = view.CoreWebView2;
+                    string result = await core.ExecuteScriptAsync("window.workspace?.prepareClose?.() ?? 'clean'");
+                    for (int attempt = 0; result == "\"pending\"" && attempt < 200; attempt++)
+                    {
+                        await Task.Delay(40);
+                        result = await core.ExecuteScriptAsync("window.workspace?.closeStatus");
+                    }
+                    if (result == "\"dirty\"")
+                    {
+                        if (AppDialog.Show(this, "正文草稿已保留。仍有封面、关联、文件夹或画布修改未保存。确定放弃这些修改并关闭吗？", "还有未保存的修改", darkTheme, true, "放弃并关闭") != DialogResult.OK) return;
+                    }
+                    else if (result != "\"clean\"") throw new InvalidOperationException("正在保存或草稿未能写入。请等待操作完成，核对保存状态后再关闭。");
                     await writes.WaitAsync();
                     acquired = true;
-                    string dirty = await view.CoreWebView2.ExecuteScriptAsync("Boolean(window.workspace?.hasUnsavedChanges?.())");
-                    if (dirty != "true" && dirty != "false") throw new InvalidOperationException("无法确认编辑内容是否已保存。");
-                    if (dirty == "true" && AppDialog.Show(this, "当前还有未正式保存的内容。已保留的正文草稿可在下次打开时恢复；尚未保留的输入和未保存的封面可能丢失。确定关闭吗？", "关闭未保存内容", darkTheme, true, "关闭") != DialogResult.OK) return;
                     mayClose = true;
                     Close();
                 }
@@ -164,124 +196,10 @@ namespace StudyReviewDesktop
                 {
                     if (acquired) writes.Release();
                     checkingClose = false;
+                    if (!mayClose) pendingInstaller = null;
                     if (!IsDisposed && !mayClose) { view.Enabled = true; menu.Enabled = true; }
                 }
             };
-        }
-
-        private ToolStripMenuItem CreateAiMenu()
-        {
-            var ai = new ToolStripMenuItem("外部 AI");
-            var toggle = new ToolStripMenuItem("开启当前知识库接入…");
-            ai.DropDownOpening += (sender, e) =>
-            {
-                try { toggle.Text = AiWorkspace.IsEnabled(directory) ? "关闭当前知识库接入" : "开启当前知识库接入…"; }
-                catch { toggle.Text = "设置当前知识库接入…"; }
-            };
-            toggle.Click += (sender, e) => RunAiMenuAction(() =>
-            {
-                bool enabled = AiWorkspace.IsEnabled(directory);
-                if (!enabled && AppDialog.Show(this, "接入后，本机配置的外部 AI 客户端可以读取当前知识库全部已保存笔记的标题和正文。客户端可能把这些内容发送给其使用的模型。\n\nAI 提交的正文修改建议，只有你在知页逐条接受后才会写入。\n\n当前知识库\n" + directory,
-                    "允许外部 AI 接入", darkTheme, true, "开启接入") != DialogResult.OK) return;
-                AiWorkspace.SetEnabled(directory, !enabled);
-                AppDialog.Show(this, enabled ? "已关闭当前知识库的 AI 接入。已有建议仍可审阅。" : "已允许接入。可以从「外部 AI」菜单复制接入命令或客户端配置。",
-                    enabled ? "已关闭接入" : "已开启接入", darkTheme);
-            });
-            ai.DropDownItems.Add(toggle);
-            ai.DropDownItems.Add("复制 Codex 接入命令", null, (sender, e) => RunAiMenuAction(() =>
-            {
-                string command = "codex mcp add zhiyue -- " + PowerShellLiteral(Application.ExecutablePath) + " --mcp --data-dir " + PowerShellLiteral(directory);
-                Clipboard.SetText(command);
-                AppDialog.Show(this, "已复制当前知识库的接入命令。在 PowerShell 中粘贴并运行，再打开新的 Codex 会话。", "已复制 Codex 命令", darkTheme);
-            }));
-            ai.DropDownItems.Add("复制 MCP 客户端配置", null, (sender, e) => RunAiMenuAction(() =>
-            {
-                var config = new { mcpServers = new { zhiyue = new { command = Application.ExecutablePath, args = new[] { "--mcp", "--data-dir", directory } } } };
-                Clipboard.SetText(json.Serialize(config));
-                AppDialog.Show(this, "已复制包含 mcpServers 的 JSON 配置。请将其中的 zhiyue 条目加入支持标准输入输出（stdio）的 MCP 客户端。", "已复制 MCP 配置", darkTheme);
-            }));
-            ai.DropDownItems.Add(new ToolStripSeparator());
-            ai.DropDownItems.Add("审阅修改建议…", null, async (sender, e) => await ReviewAiSuggestions());
-            return ai;
-        }
-
-        private static string PowerShellLiteral(string value)
-        {
-            // PowerShell also recognizes these typographic apostrophes as single quotes.
-            foreach (char quote in new[] { '\'', '\u2018', '\u2019', '\u201a', '\u201b' })
-                value = value.Replace(quote.ToString(), new string(quote, 2));
-            return "'" + value + "'";
-        }
-
-        private void RunAiMenuAction(Action action)
-        {
-            if (checkingClose || mayClose || IsDisposed) return;
-            try { action(); }
-            catch (Exception error) { AppDialog.Show(this, error.Message, "AI 接入设置未完成", darkTheme); }
-        }
-
-        private async Task ReviewAiSuggestions()
-        {
-            if (checkingClose || mayClose || IsDisposed) return;
-            try
-            {
-                var proposals = AiWorkspace.Pending(directory);
-                if (proposals.Count == 0)
-                {
-                    AppDialog.Show(this, "当前知识库没有待审阅的 AI 修改建议。", "审阅修改建议", darkTheme);
-                    return;
-                }
-                using (var review = new AiReviewDialog(proposals, darkTheme))
-                {
-                    if (review.ShowDialog(this) != DialogResult.OK) return;
-                    var selected = review.Selected;
-                    if (review.Discard)
-                        AiWorkspace.Remove(directory, selected.id);
-                    else
-                        await ApplyAiProposal(selected);
-                }
-            }
-            catch (Exception error) { AppDialog.Show(this, error.Message, "审阅 AI 建议", darkTheme); }
-        }
-
-        private async Task ApplyAiProposal(AiProposal proposal)
-        {
-            if (checkingClose || mayClose || IsDisposed || view.CoreWebView2 == null) return;
-            // Keep the native window and the editor from taking new input during the commit.
-            view.Enabled = false;
-            menu.Enabled = false;
-            bool reserved = false, applied = false;
-            try
-            {
-                await writes.WaitAsync();
-                try
-                {
-                    if (checkingClose || mayClose || IsDisposed) return;
-                    reserved = await view.CoreWebView2.ExecuteScriptAsync("Boolean(window.workspace?.beginAiEdit?.())") == "true";
-                    if (!reserved) throw new InvalidOperationException("请先完成或关闭正在进行的编辑、对话框或其他操作，再接受建议。");
-                    var result = await Task.Run(() => store.ApplyAiEdit(proposal.noteId, proposal.revision, proposal.mode, proposal.oldText, proposal.newText));
-                    if (result.status < 200 || result.status >= 300)
-                    {
-                        var body = json.DeserializeObject(json.Serialize(result.body)) as Dictionary<string, object>;
-                        throw new InvalidOperationException(body != null && body.TryGetValue("message", out object detail) ? detail as string : "未能写入此建议。");
-                    }
-                    applied = true;
-                    try { AiWorkspace.Remove(directory, proposal.id); }
-                    catch (Exception error) { throw new IOException("正文已写入，但清理这条建议失败。你可重新打开审阅列表，丢弃这条建议。\n" + error.Message, error); }
-                }
-                finally { writes.Release(); }
-            }
-            finally
-            {
-                if (!IsDisposed && view.CoreWebView2 != null)
-                {
-                    try
-                    {
-                        if (reserved) await view.CoreWebView2.ExecuteScriptAsync(applied ? "void window.workspace.finishAiEdit(true)" : "void window.workspace.finishAiEdit(false)");
-                    }
-                    finally { if (!checkingClose && !mayClose) { view.Enabled = true; menu.Enabled = true; } }
-                }
-            }
         }
 
         private static Icon LoadApplicationIcon()
@@ -375,11 +293,14 @@ namespace StudyReviewDesktop
             {
                 var message = json.DeserializeObject(e.WebMessageAsJson) as Dictionary<string, object>;
                 if (message == null || !message.TryGetValue("id", out id)) return;
-                if (checkingClose || mayClose) { Reply(id, 409, new { message = "正在关闭窗口，此操作未执行。取消关闭后可重新操作。" }); return; }
                 string method = message.ContainsKey("method") ? message["method"] as string : null;
                 string path = message.ContainsKey("path") ? message["path"] as string : null;
                 object body = message.ContainsKey("body") ? message["body"] : null;
                 if (method == null || path == null) { Reply(id, 400, new { message = "请求内容无效" }); return; }
+                if (mayClose || (checkingClose && !path.StartsWith("/editor-draft", StringComparison.Ordinal)))
+                {
+                    Reply(id, 409, new { message = "正在关闭窗口，此操作未执行。取消关闭后可重新操作。" }); return;
+                }
                 if (method == "POST" && path == "/backup") { StartBackup(id); return; }
                 if (method == "POST" && path == "/import-reading/preview")
                 {
@@ -625,6 +546,12 @@ namespace StudyReviewDesktop
                     string original = Path.Combine(source, name);
                     if (File.Exists(original)) File.Copy(original, Path.Combine(stage, name));
                 }
+                foreach (string original in Directory.EnumerateFiles(source, "editor-draft-*.json"))
+                {
+                    var name = Path.GetFileName(original);
+                    if (System.Text.RegularExpressions.Regex.IsMatch(name, @"\Aeditor-draft-[a-f0-9]{32}\.json\z"))
+                        File.Copy(original, Path.Combine(stage, name));
+                }
                 string assets = Path.Combine(stage, "assets");
                 Directory.CreateDirectory(assets);
                 foreach (string image in Directory.EnumerateFiles(Path.Combine(source, "assets")))
@@ -637,6 +564,29 @@ namespace StudyReviewDesktop
                 return target;
             }
             finally { if (Directory.Exists(stage)) Directory.Delete(stage, true); }
+        }
+
+        internal void StartConfirmedUpdate()
+        {
+            if (!mayClose || pendingInstaller == null) return;
+            try
+            {
+                string folder = Path.Combine(Path.GetTempPath(), "Zhiyue-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(folder);
+                string path = Path.Combine(folder, UpdateCheck.Setup);
+                UpdateCheck.SavePackage(pendingPackage, pendingInstaller, path);
+                using (var file = File.OpenRead(path))
+                {
+                    if (pendingPackage.Name != UpdateCheck.Setup || file.Length != pendingPackage.Size ||
+                        !pendingPackage.Matches(File.ReadAllBytes(path)))
+                        throw new InvalidDataException("更新包已变化。");
+                    Process.Start(new ProcessStartInfo(path)
+                    {
+                        UseShellExecute = true, WorkingDirectory = folder
+                    });
+                }
+            }
+            catch (Exception) { AppDialog.Show(null, "未能启动已下载的安装包。可重新打开知页，在帮助菜单中重试。", "更新未启动"); }
         }
 
         protected override void OnFormClosed(FormClosedEventArgs e)

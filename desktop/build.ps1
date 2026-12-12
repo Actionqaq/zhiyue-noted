@@ -21,6 +21,10 @@ if (-not $SkipTests) {
     if ($LASTEXITCODE -ne 0) { throw '富文本正文检查构建失败。' }
     & (Join-Path $desktopRoot 'tests\bin\Release\net48\RichBodyTests.exe')
     if ($LASTEXITCODE -ne 0) { throw '富文本正文检查未通过。' }
+    dotnet build (Join-Path $desktopRoot 'tests\AiTests.csproj') -c Release --nologo
+    if ($LASTEXITCODE -ne 0) { throw 'AI 测试构建失败。' }
+    & (Join-Path $desktopRoot 'tests\bin\Release\net48\AiTests.exe')
+    if ($LASTEXITCODE -ne 0) { throw 'AI 测试未通过。' }
     dotnet build (Join-Path $desktopRoot 'tests\UpdateCheckTests.csproj') -c Release --nologo
     if ($LASTEXITCODE -ne 0) { throw '更新检查测试构建失败。' }
     & (Join-Path $desktopRoot 'tests\bin\Release\net48\UpdateCheckTests.exe')
@@ -51,8 +55,8 @@ $notice = @'
 也可使用同版本 Zhiyue-Setup-Windows-x64.exe 安装版，安装时会逐项检查依赖。
 只对缺少或版本不足的依赖，征得同意后从微软官网下载、验证签名并安装，需联网；.NET 可能需要管理员许可或重启。
 安装包不会自动重启；若提示需要重启，请重启电脑后重新运行安装包。
-在“帮助 → 检查更新”查看是否有新版本，可前往知页官方发布页下载：https://github.com/Actionqaq/zhiyue-noted/releases/latest
-更新前请退出知页。安装器显示现有版本和目标版本，确认后更新或重装；遇到更高版本会停止。无法识别旧程序时可另选空目录，独立保存的本地笔记会继续沿用。
+在“帮助 → 检查更新”可开启每日检查提醒、下载并校验新版。官方发布页为 https://github.com/Actionqaq/zhiyue-noted/releases/latest
+更新前请备份，退出其他知页窗口和已连接知页的外部 AI 客户端。安装器显示现有版本和目标版本，确认后更新或重装；遇到更高版本会停止。无法识别旧程序时可另选空目录，独立保存的本地笔记会继续沿用。
 安装版完成后从开始菜单打开知页；便携版继续直接打开 StudyReview.exe。
 安装版目录中的 zhiyue-install.ini 是卸载身份标记，请保留；遇到路径链接、文件占用或权限问题时会停止操作。
 知页安装器不修改环境变量、默认程序或防火墙规则；经同意补装或升级的微软共享运行环境属于系统变更。
@@ -64,7 +68,10 @@ $notice = @'
 自由摆放的位置固定于正文区域，可以覆盖文字，上方文字增删后不会自动跟随段落移动。
 阅读时点“编辑”可继续修改选中的文字或当前段落；Ctrl+S 保存并继续写，“保存并返回”回到刚编辑的位置。
 阅读正文时 Ctrl+F 查当前笔记，Enter / Shift+Enter 切换命中，Esc 关闭；在笔记列表中 Ctrl+F 查找笔记。
-标题旁显示正式保存状态；正文草稿包含排版和正文图片，未保存的封面需重新选择。
+Ctrl+N 新建，Ctrl+P 快速查找，Ctrl+E 原地编辑。已有笔记停笔后自动保存正文，新笔记可保留多份独立草稿。封面和关联需按 Ctrl+S 保存。
+误删后可撤销或从回收站找回。使用回收站、公式、表格或代码块后，知识库会升级到格式 4，旧版无法打开，请提前备份。
+更多格式支持离线 LaTeX 公式、代码块和表格，常用 Markdown 标记后按空格可快捷排版。
+AI 菜单中，当前笔记助手使用自填服务，发送前可预览。外部 AI 默认关闭，支持全库只读或可提议，建议需审阅确认才写入。
 布局：拖动目录、笔记列表的分隔线调宽；编辑窗口右下角可调大小，双击拖动处恢复默认，尺寸会自动记住。
 首次保存富文本或富草稿会升级数据格式，请继续使用本版或更新版本，旧版无法打开。
 

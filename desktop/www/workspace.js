@@ -1,5 +1,7 @@
 import { request } from './bridge.js';
 import { createGraphCanvases } from './graph-canvases.js';
+import { createLibrary, collections } from './library.js';
+import { createTrash } from './trash.js';
 import { createEditorDrafts } from './editor-drafts.js';
 import { createWorkspaceMemory } from './workspace-memory.js';
 import { createEditorRelations } from './editor-relations.js';
@@ -54,15 +56,24 @@ const bodyEditor = createRichEditor({ host: $('body-input'), isBusy: () => state
 const editorPositions = createEditorPositions({ bodyEditor, getEditor: () => state.editor });
 createEditorNoteLinks({ bodyEditor, getCards: () => state.cards, getEditorId: () => state.editor?.id ?? null, folderPath });
 const readingExport = createReadingExport({ getCards: () => state.cards, getFolders: () => state.chapters,
-  getCurrentNoteId: () => state.note?.id ?? null, getCurrentFolder: () => state.folder,
+  getCurrentNoteId: () => state.note?.id ?? null, getCurrentFolder: () => isCollection() ? 'all' : state.folder,
   isBusy: () => state.busy || !state.loaded, notify: message });
 const readingImport = createReadingImport({ isBusy: () => state.busy || !state.loaded,
   notify: message, onImported: showImportedFolder });
 const drafts = createEditorDrafts({ getEditor: () => state.editor, getValues: editorValues,
   getCards: () => state.cards, getFolders: () => state.chapters, isBusy: () => state.busy,
   openEditor, openSavedNote: openNoteInFolder, status: editorMessage, notify: message });
+const trash = createTrash({ isBusy: () => state.busy || !state.loaded, setBusy,
+  onRestore: id => reloadAll(id, { revealPreferred: true }), notify: message });
+const library = createLibrary({ getCards: () => state.cards, noteText, folderPath,
+  onOpen: async id => {
+    clearTimeout(searchTimer);
+    $('search-input').value = ''; $('category-filter').value = '';
+    if (await openNoteInFolder(id)) $('note-title').focus({ preventScroll: true });
+  },
+  onChange: renderNotes, notify: message });
 const graph = createGraphCanvases($('graph-view'), {
-  getCurrentFolder: () => state.folder,
+  getCurrentFolder: () => isCollection() ? 'all' : state.folder,
   onOpenNote: openNoteInFolder,
   onEditNote: editNoteProperties,
   getFolderActions: graphFolderActions,
@@ -120,16 +131,60 @@ function editorMessage(text, isError = false) {
 function refreshEditorSaveState() {
   const editor = state.editor;
   if (!editor) return;
-  const status = editor.saving ? 'saving' : editor.saveFailed ? 'error' : (!editor.id || editorDirty()) ? 'unsaved' : 'saved';
+  const draftSaved = $('editor-message').textContent.startsWith('正文草稿已保留');
+  const status = editor.saving || editor.pending ? 'saving' : editor.saveFailed ? 'error' : draftSaved ? 'draft' : (!editor.id || editorDirty()) ? 'unsaved' : 'saved';
   const indicator = $('editor-save-state');
   indicator.dataset.state = status;
-  const label = { saving: '保存中…', error: '保存未完成', unsaved: '未保存', saved: '已保存' }[status];
+  const label = { saving: '保存中…', error: '保存未完成', draft: '草稿已保留', unsaved: '未保存', saved: '已保存' }[status];
   if (indicator.textContent !== label) indicator.textContent = label;
   indicator.title = status === 'saved' ? '笔记内容、封面和关联修改均已保存到本机。' : '正文草稿不等于正式保存，点击保存会应用全部修改。';
 }
+let autoTimer, composing = false;
+function acceptSavedNote(editor, saved) {
+  const index = state.cards.findIndex(item => item.id === saved.id);
+  if (index === -1) state.cards.push(saved);
+  else state.cards[index] = saved;
+  if (state.note?.id === saved.id) state.note = saved;
+  editor.refreshOnClose = true;
+}
 function editorChanged() {
-  if (state.editor) state.editor.saveFailed = false;
+  const editor = state.editor;
+  if (!editor) return;
+  editor.saveFailed = false;
   drafts.changed();
+  clearTimeout(autoTimer);
+  if (editor.id) autoTimer = setTimeout(() => autoSave(editor), 1800);
+}
+$('note-form').addEventListener('compositionstart', () => { composing = true; clearTimeout(autoTimer); });
+$('note-form').addEventListener('compositionend', () => { composing = false; editorChanged(); });
+
+// Saving a snapshot never disables the input or restores a stale cursor. A newer edit gets its own draft.
+async function autoSave(editor, leaving = false) {
+  if (editor.pending) await editor.pending;
+  if (state.editor !== editor || !editor.id || editor.saving || composing || bodyEditor.isUploading() || (!leaving && state.busy)) return;
+  const values = editorValues(), serialized = JSON.stringify(values);
+  if (serialized === editor.baseline || !values.question.trim() || !values.answer.trim() || !values.category.trim() || !updateBodySize()) return;
+  editor.pending = (async () => {
+    try {
+      editorMessage('正在自动保存…');
+      const saved = await jsonRequest('/cards/' + editor.id, { ...writeOptions('PUT', values), timeoutMs: null });
+      if (saved?.id !== editor.id) throw new Error('未能确认保存结果。');
+      editor.contentSaved = editor.baseline = serialized;
+      editor.saveFailed = false;
+      acceptSavedNote(editor, saved);
+      if (await drafts.flush() && JSON.stringify(editorValues()) === serialized) {
+        editorMessage(editorRelations.dirty() || editor.coverAction !== 'none' ? '正文已保存。封面和关联需点击保存。' : '已自动保存到本机。');
+      }
+      if (editor.inline && !leaving) { renderTree(); renderNotes(); }
+    } catch (error) {
+      editor.saveFailed = true;
+      editorMessage('自动保存未完成。' + error.message + ' 请重试保存。', true);
+    }
+  })();
+  refreshEditorSaveState();
+  await editor.pending;
+  editor.pending = null;
+  refreshEditorSaveState();
 }
 function updateBodySize() {
   const body = bodyEditor.getValue();
@@ -202,6 +257,7 @@ function folderPath(id) {
 function siblings(parentId) {
   return state.chapters.filter(item => (item.parentId ?? null) === (parentId ?? null)).sort((a, b) => a.position - b.position || a.id - b.id);
 }
+function isCollection(folder = state.folder) { return folder === 'favorites' || folder === 'recent'; }
 function currentParent() { return typeof state.folder === 'number' ? state.folder : null; }
 function toggleFolder(chapter, toggle, contents) {
   const collapsed = !state.collapsed.has(chapter.id);
@@ -366,6 +422,7 @@ function renderCategories() {
   $('category-filter').value = selected;
 }
 function notesInCurrentFolder(includeDescendants = $('search-descendants').checked) {
+  if (isCollection()) return library.cardsFor(state.folder);
   const folders = new Set([state.folder]);
   if (typeof state.folder === 'number' && includeDescendants) {
     const pending = [state.folder];
@@ -383,7 +440,7 @@ function filteredNotes(candidates = notesInCurrentFolder()) {
   return candidates.filter(card => !category || card.category === category)
     .map(card => ({ card, rank: searchRank({ title: card.question, body: noteText(card) }, keyword, field) }))
     .filter(item => item.rank !== null)
-    .sort((a, b) => a.rank - b.rank || a.card.id - b.card.id).map(item => item.card);
+    .sort((a, b) => a.rank - b.rank || (state.folder === 'recent' ? 0 : a.card.id - b.card.id)).map(item => item.card);
 }
 function childNoteCounts(cards) {
   if (cards.length || typeof state.folder !== 'number' || $('search-descendants').checked || notesInCurrentFolder(false).length) return null;
@@ -399,7 +456,7 @@ function renderSearchControls(cards) {
   const keyword = $('search-input').value.trim();
   const category = $('category-filter').value;
   const folder = state.chapters.find(item => item.id === state.folder);
-  const scope = folder ? folderPath(folder.id) : state.folder === null ? '未归类' : '全部笔记';
+  const scope = folder ? folderPath(folder.id) : collections[state.folder] ?? '未归类';
   $('search-scope-label').textContent = `范围：${scope}${folder && $('search-descendants').checked ? '（含子文件夹）' : ''}`;
   $('search-scope-label').title = $('search-scope-label').textContent;
   $('search-all').hidden = state.folder === 'all';
@@ -485,7 +542,7 @@ async function restoreLinkContext(context) {
   $('search-input').value = context.query; $('search-field').value = context.field;
   $('search-descendants').checked = context.descendants;
   renderCategories(); $('category-filter').value = context.category;
-  const folder = context.folder === 'all' || context.folder === null || state.chapters.some(item => item.id === context.folder) ? context.folder : 'all';
+  const folder = context.folder === 'all' || isCollection(context.folder) || context.folder === null || state.chapters.some(item => item.id === context.folder) ? context.folder : 'all';
   chooseFolder(folder, false);
   if (!filteredNotes().some(item => item.id === card.id)) { clearBlockingFilters(card); chooseFolder(card.chapterId ?? null, false); }
   const interaction = linkInteraction;
@@ -542,14 +599,21 @@ function renderNotes() {
   const cards = filteredNotes();
   if (state.note && !cards.some(card => card.id === state.note.id)) clearDetail(false);
   const folder = state.chapters.find(chapter => chapter.id === state.folder);
-  $('list-heading').textContent = folder ? folder.name : state.folder === null ? '未归类' : '全部笔记';
+  library.refresh(state.folder, state.note?.id);
+  const firstRun = !state.cards.length && !state.chapters.length && state.folder === 'all' && !keyword;
+  $('files-view').classList.toggle('first-run', firstRun);
+  $('start-heading').textContent = firstRun ? '写下第一篇笔记' : '选择一篇笔记开始阅读';
+  $('start-hint').textContent = firstRun ? '笔记保存在这台电脑上，无需注册。已有知页阅读版也可以直接导入。' : '按 Ctrl + P 可以在整个知识库里快速查找。';
+  $('empty-import').hidden = !firstRun;
+  document.querySelector('.first-steps').hidden = !firstRun;
+  $('list-heading').textContent = folder ? folder.name : collections[state.folder] ?? '未归类';
   $('list-heading').title = $('list-heading').textContent;
   const category = $('category-filter').value;
   const hasFilters = Boolean(keyword || category);
   $('list-count').textContent = hasFilters ? `${cards.length} / ${notesInCurrentFolder().length} 篇` : `${cards.length} 篇`;
   $('list-count').title = hasFilters ? '匹配笔记数 / 当前文件夹范围内的笔记总数' : '当前文件夹范围内的笔记总数';
   $('search-descendants').disabled = !folder;
-  $('list-context').textContent = keyword ? `找到 ${cards.length} 篇 · 标题更贴近的优先` : category ? `此分类下 ${cards.length} 篇笔记` : folder ? '按文件夹整理，也可以输入关键词查找。' : '所有值得留下的想法。';
+  $('list-context').textContent = keyword ? `找到 ${cards.length} 篇 · 标题更贴近的优先` : category ? `此分类下 ${cards.length} 篇笔记` : isCollection() ? (state.folder === 'recent' ? '按最近打开时间排列，最多显示 30 篇。' : '在阅读页点星标，即可收藏。') : '';
   $('filter-active').textContent = category || $('search-field').value !== 'all' || folder && $('search-descendants').checked ? '· 已设置' : '';
   renderSearchControls(cards);
   const list = $('note-list');
@@ -571,12 +635,12 @@ function renderNotes() {
     appendSearchHighlights(title, card.question, $('search-field').value === 'body' ? '' : keyword);
     const bodyQuery = $('search-field').value === 'title' ? '' : keyword;
     appendSearchHighlights(excerpt, searchSnippet(noteText(card), bodyQuery), bodyQuery);
+    if (library.isFavorite(card.id)) title.prepend(node('span', 'list-star', '★ '));
     button.append(title, excerpt);
-    const location = node('span', 'note-list-location', `文件夹：${folderPath(card.chapterId)}`);
-    location.title = location.textContent;
-    button.append(location);
     const meta = node('span', 'note-list-meta');
-    meta.append(node('span', '', `分类：${card.category}`), node('span', '', `#${card.id}`));
+    const path = folderPath(card.chapterId);
+    meta.title = path + ' · ' + card.category + ' · #' + card.id;
+    meta.append(node('span', '', path), node('span', '', card.category === '未分类' ? '' : card.category));
     button.append(meta);
     button.addEventListener('click', () => selectNote(card.id));
     button.addEventListener('dragstart', event => startDrag(event, 'note', card.id));
@@ -586,6 +650,10 @@ function renderNotes() {
   const children = childNoteCounts(cards);
   $('empty-title').textContent = children ? '此文件夹没有直属笔记' : hasFilters ? '没有匹配的笔记' : '这里还没有笔记';
   $('empty-hint').textContent = children ? childNoteHint(children) : hasFilters ? '试试其他关键词，或清除筛选。' : '点击“新建笔记”，写下第一个想法。';
+  if (!hasFilters && isCollection()) {
+    $('empty-title').textContent = state.folder === 'recent' ? '还没有阅读记录' : '还没有收藏';
+    $('empty-hint').textContent = state.folder === 'recent' ? '打开笔记后会在这里留下记录。' : '在笔记上方点击「☆ 收藏」。';
+  }
   $('empty-include-descendants').hidden = !children?.matching;
   if (children?.matching) $('empty-include-descendants').textContent = `查看子文件夹中的 ${children.matching} 篇笔记`;
   if (state.note) {
@@ -618,7 +686,7 @@ function renderReview(cards = filteredNotes()) {
     reviewRound = new ReviewRound(ids);
     reviewingWeakNotes = false;
   }
-  const path = state.folder === 'all' ? '全部笔记' : folderPath(state.folder);
+  const path = collections[state.folder] ?? folderPath(state.folder);
   $('review-scope').textContent = [path, includeChildren && '含子文件夹', category && `分类：${category}`,
     keyword && `关键词：${keyword}`, field !== 'all' && $('search-field').selectedOptions[0].textContent,
     reviewingWeakNotes && '只练待巩固'].filter(Boolean).join(' · ');
@@ -692,10 +760,11 @@ async function reloadAll(preferredId = state.note?.id ?? null, { revealPreferred
     if (version !== state.read) return false;
     if (!Array.isArray(cards) || !Array.isArray(chapters)) throw new Error('本地文件的内容格式不正确，请检查知识库文件。');
     state.cards = cards; state.chapters = chapters; state.loaded = true;
+    void trash.refresh();
     if (typeof state.folder === 'number' && !chapters.some(chapter => chapter.id === state.folder)) state.folder = 'all';
     const preferred = cards.find(card => card.id === preferredId);
     if (revealPreferred && selectionVersion === state.detailRead && preferred) {
-      if (state.folder !== 'all') state.folder = preferred.chapterId ?? null;
+      if (state.folder !== 'all' && (!isCollection() || !notesInCurrentFolder().some(item => item.id === preferredId))) state.folder = preferred.chapterId ?? null;
       clearBlockingFilters(preferred);
       if (state.folder !== 'all') expandFolderAncestors(state.folder);
     }
@@ -736,6 +805,7 @@ function rememberReadingPosition() {
 async function selectNote(id, reveal = true, positionOverride) {
   if (!positiveId(Number(id)) || !filteredNotes().some(card => card.id === Number(id))) return false;
   const version = ++state.detailRead;
+  state.loadingNote = version;
   try {
     const response = await request(`/cards/${id}`);
     if (version !== state.detailRead) return false;
@@ -749,6 +819,8 @@ async function selectNote(id, reveal = true, positionOverride) {
     const position = positionOverride ?? readingPositions.get(card.id) ?? 0;
     const interaction = readingInteraction;
     state.note = card;
+    state.loadingNote = null;
+    if (reveal) library.visit(card.id);
     $('note-detail').hidden = false; $('reading-empty').hidden = true;
     $('note-breadcrumb').textContent = folderPath(card.chapterId);
     $('note-breadcrumb').title = $('note-breadcrumb').textContent;
@@ -771,6 +843,8 @@ async function selectNote(id, reveal = true, positionOverride) {
   } catch (error) {
     if (version === state.detailRead) message(error.message || '笔记读取失败，请重新读取。', true);
     return false;
+  } finally {
+    if (state.loadingNote === version) state.loadingNote = null;
   }
 }
 async function loadCover(id, version) {
@@ -834,15 +908,15 @@ async function deleteNote(id = state.note?.id) {
   const { question } = card;
   setBusy(true);
   try {
-    const reviews = await jsonRequest(`/cards/${id}/reviews`);
-    if (!Array.isArray(reviews)) throw new Error('暂时无法确认复习记录，请重新读取后再试。');
-    const reviewNotice = reviews.length ? `同时删除它的 ${reviews.length} 条复习记录。` : '这篇笔记没有复习记录。';
-    if (!window.confirm(`删除「${question}」？\n\n${reviewNotice}\n将清理它的关系连线、画布位置和封面引用。其他笔记和它们的记录会保留。\n\n此操作无法撤销。`)) return;
     const response = await request(`/cards/${id}`, { method: 'DELETE' });
-    if (response.status !== 204 && response.status !== 404) throw new Error(reason(response));
+    if (response.status !== 204) throw new Error(reason(response));
     if (state.note?.id === id) { clearDetail(); renderNotes(); }
     const refreshed = await reloadAll();
-    message(refreshed ? '笔记已删除。' : '笔记已删除，列表暂时读取失败。重新读取即可。', !refreshed);
+    message(refreshed ? '已移入回收站。' : '已移入回收站，列表读取失败。请重新读取。', !refreshed);
+    const undo = node('button', 'undo-trash', '撤销');
+    undo.type = 'button'; undo.title = `恢复「${question}」`;
+    undo.addEventListener('click', () => trash.restore(id));
+    $('workspace-message').append(undo);
   } catch (error) { message(`${error.message || '无法确认删除结果。'} 请重新读取后核对。`, true); }
   finally { setBusy(false); }
 }
@@ -881,17 +955,28 @@ function releasePreview() { if (objectUrl) { URL.revokeObjectURL(objectUrl); obj
 async function closeEditor(force = false) {
   if (state.busy && !force) return false;
   if (bodyEditor.isUploading()) { editorMessage('图片正在保存，请稍后再关闭编辑器。'); return false; }
-  const returnPosition = force ? null : editorPositions.captureReturn(state.editor);
-  if (!force && editorDirty() && !window.confirm('有尚未保存的内容，确定放弃这些修改吗？')) return false;
+  const editor = state.editor;
+  if (!editor) return true;
+  clearTimeout(autoTimer);
+  const returnPosition = force ? null : editorPositions.captureReturn(editor);
   if (!force) {
+    if ((editor.coverAction !== 'none' || editorRelations.dirty() || (editor.id && !editor.membershipDone)) &&
+        !window.confirm('封面、关联或归档尚未保存。要放弃这些修改并关闭吗？正文会保留。')) return false;
     setBusy(true);
-    try { await drafts.clear(); }
-    catch (error) { editorMessage(error.message, true); return false; }
-    finally { setBusy(false); }
+    try {
+      if (editor.pending) await editor.pending;
+      if (editor.id) await autoSave(editor, true);
+      if (!await drafts.flush()) return false;
+      if (JSON.stringify(editorValues()) !== editor.baseline) message('已保留在草稿箱，之后可以继续写。');
+    } finally { setBusy(false); }
   }
   editorPositions.remember(state.editor);
   state.editorVersion++; state.editor = null; releasePreview(); editorRelations.clear();
   $('editor-dialog').close();
+  leaveInline();
+  if (!force && editor.refreshOnClose) {
+    renderTree(); renderNotes(); graph.update({ cards: state.cards, chapters: state.chapters });
+  }
   if (returnPosition && state.note) {
     readingPane.focus({ preventScroll: true });
     editorPositions.restoreReading(returnPosition, state.note);
@@ -906,6 +991,7 @@ async function editNote(id, options = {}) {
   try { card = await jsonRequest(`/cards/${id}`); }
   catch (error) { message(error.message || '笔记读取失败，请重新读取后再编辑。', true); }
   finally { setBusy(false); }
+  if (options.selection !== undefined && (state.detailRead !== options.selection || state.note?.id !== id)) return;
   if (card) openEditor(card, options);
 }
 function editNoteProperties(id) { return editNote(id, { properties: true, returnView: 'graph' }); }
@@ -925,13 +1011,14 @@ function graphFolderActions(id) {
 async function openEditor(card = null, { properties = false, returnView = 'files', folderId = currentParent(), draft = null, reading = null } = {}) {
   if (state.busy) return;
   if (!state.loaded) { message('请先点击目录旁的“重新读取”，再打开编辑器。', true); return; }
-  if (!drafts.allowOpen()) return;
   closeContextMenu();
   if (state.editor && !await closeEditor()) return;
+  if (!drafts.allowOpen(card?.id)) return;
+  state.detailRead++;
   const version = ++state.editorVersion;
   const values = card ? { question: card.question, answer: card.answer, richBody: card.richBody ?? null, category: card.category } : { question: '', answer: '', richBody: null, category: '未分类' };
   const targetFolder = card ? card.chapterId ?? null : folderId;
-  state.editor = { id: card?.id ?? null, targetFolder, returnView, properties, baseline: JSON.stringify(values), contentSaved: card ? JSON.stringify(values) : null, membershipDone: !!card || targetFolder === null, coverAction: 'none', coverFile: null, unknownCreate: false };
+  state.editor = { draftKey: draft?.key, id: card?.id ?? null, targetFolder, returnView, properties, baseline: JSON.stringify(values), contentSaved: card ? JSON.stringify(values) : null, membershipDone: !!card || targetFolder === null, coverAction: 'none', coverFile: null, unknownCreate: false };
   editorRelations.prepare(card?.id ?? null);
   const initialValues = draft || values;
   $('title-input').value = initialValues.question; bodyEditor.setValue(initialValues); prepareCategoryPicker(initialValues.category);
@@ -940,8 +1027,18 @@ async function openEditor(card = null, { properties = false, returnView = 'files
   $('editor-heading').textContent = properties ? '编辑笔记属性' : card ? '编辑笔记' : '新建笔记';
   $('editor-location').textContent = folderPath(targetFolder);
   $('save-note').textContent = '保存';
-  editorMessage('保存后继续编辑 · Ctrl+S；“保存并返回”回到原视图。');
-  $('editor-dialog').showModal(); $('title-input').focus(); resizeTitle();
+  editorMessage(card ? '停止输入后自动保存正文 · Ctrl+S 保存全部修改' : '自动保留草稿 · Ctrl+S 保存为笔记');
+  if (!$('workspace-message').classList.contains('error')) message('');
+  const dialog = $('editor-dialog');
+  const inline = state.view === 'files' && returnView === 'files' && !properties && !draft && card && state.note?.id === card.id;
+  state.editor.inline = Boolean(inline);
+  $('expand-editor').hidden = !inline;
+  if (inline) {
+    $('files-view').classList.add('editing', 'reading');
+    $('files-view').append(dialog);
+    dialog.show();
+  } else dialog.showModal();
+  $('title-input').focus(); resizeTitle();
   editorPositions.restore(state.editor, initialValues, { properties, draft, reading });
   drafts.refresh();
   if (draft) {
@@ -963,6 +1060,41 @@ async function openEditor(card = null, { properties = false, returnView = 'files
     } catch { if (version === state.editorVersion) editorMessage('原有封面暂时无法读取；保存正文不会改变封面。', true); }
   }
 }
+function leaveInline() {
+  $('files-view').classList.remove('editing');
+  composing = false;
+  const dialog = $('editor-dialog');
+  if (dialog.parentElement !== document.body) document.body.append(dialog);
+}
+$('expand-editor').addEventListener('click', () => {
+  if (state.busy || !state.editor?.inline) return;
+  const range = bodyEditor.captureSelection(), dialog = $('editor-dialog');
+  state.editor.inline = false;
+  dialog.close(); leaveInline();
+  $('expand-editor').hidden = true;
+  dialog.showModal(); resizeTitle(); bodyEditor.restoreSelection(range);
+});
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229 || !state.editor?.inline ||
+      document.querySelector('dialog[open]:not(#editor-dialog)')) return;
+  event.preventDefault(); closeEditor();
+});
+// Finish an inline edit before a navigation changes the selected note or the workspace.
+document.addEventListener('click', async event => {
+  if (!state.editor?.inline || document.querySelector('dialog[open]:not(#editor-dialog)')) return;
+  const target = event.target.closest('button, .brand');
+  if (!target || target.closest('dialog') || !target.closest('.sidebar, .app-header, .note-library') ||
+      target.matches('.pane-toggle,.folder-toggle,#theme-toggle,#hide-note-list,#clear-search,#clear-filters')) return;
+  event.preventDefault(); event.stopImmediatePropagation();
+  if (state.busy) return;
+  const note = target.matches('.note-button, .tree-note-button') && Number(target.dataset.id);
+  const folder = target.matches('.folder-open') && Number(target.closest('.folder-row').dataset.id);
+  if (!await closeEditor()) return;
+  if (note) {
+    if (target.matches('.tree-note-button')) await openNoteInFolder(note); else await selectNote(note);
+  } else if (folder) chooseFolder(folder);
+  else if (target.isConnected) target.click();
+}, true);
 function resizeTitle() { $('title-input').style.height = 'auto'; $('title-input').style.height = `${$('title-input').scrollHeight}px`; }
 function chooseCover() {
   if (!state.editor || state.busy) return;
@@ -988,7 +1120,10 @@ async function saveNote(event, { keepOpen = false } = {}) {
   event.preventDefault();
   const editor = state.editor;
   if (!editor || state.busy) return;
+  if (editor.pending) await editor.pending;
+  if (state.editor !== editor || state.busy) return;
   if (bodyEditor.isUploading()) { editorMessage('图片正在保存，请完成后再保存笔记。'); return; }
+  clearTimeout(autoTimer);
   const values = editorValues();
   if (!updateBodySize()) {
     editor.saveFailed = true;
@@ -1022,12 +1157,14 @@ async function saveNote(event, { keepOpen = false } = {}) {
       const saved = await response.json();
       if (!positiveId(saved.id)) throw new Error('保存结果无法确认，请重新读取笔记列表后核对。');
       editor.id = saved.id; editor.contentSaved = serialized; editor.baseline = serialized; editor.unknownCreate = false; creating = false;
+      acceptSavedNote(editor, saved);
       $('editor-heading').textContent = '编辑笔记';
     }
     if (!editor.membershipDone) {
       const response = await request(`/cards/${editor.id}/chapter`, writeOptions('PUT', { chapterId: editor.targetFolder }));
       if (!response.ok) throw new Error(`笔记已保存为 #${editor.id}，放入文件夹未完成。${reason(response)} ${response.status === 404 ? '可关闭编辑器，再把这篇笔记拖入其他文件夹。' : '再次保存将继续完成此笔记。'}`);
       editor.membershipDone = true;
+      acceptSavedNote(editor, await response.json());
     }
     await editorRelations.save(editor.id);
     if (editor.coverAction !== 'none') {
@@ -1040,6 +1177,7 @@ async function saveNote(event, { keepOpen = false } = {}) {
       editor.coverAction = 'none'; editor.coverFile = null;
     }
     const savedId = editor.id;
+    if (editor.returnView === 'files') library.visit(savedId);
     writesComplete = true;
     await drafts.clear();
     if (!keepOpen) await closeEditor(true);
@@ -1053,11 +1191,15 @@ async function saveNote(event, { keepOpen = false } = {}) {
     }
     const notice = refreshed ? '已保存。' : `笔记 #${savedId} 已保存，列表暂时读取失败。重新读取即可，无需再次创建。`;
     editor.saving = false;
+    if (refreshed) editor.refreshOnClose = false;
     if (keepOpen) { prepareCategoryPicker(values.category); editorMessage(notice, !refreshed); }
     else if (!refreshed) message(notice, true);
   } catch (error) {
     if (creating) editor.unknownCreate = true;
-    if (editor.id && !writesComplete) await drafts.flush();
+    if (editor.id && !writesComplete) {
+      await drafts.flush();
+      await reloadAll();
+    }
     const prefix = writesComplete ? `笔记 #${editor.id} 的全部修改已保存，正文草稿清理未完成。可重试保存以清理草稿。`
       : editor.id ? `已保存的笔记编号为 #${editor.id}。` : creating ? '无法确认是否已新增，请先读取列表核对，避免重复创建。' : '';
     editor.saving = false; editor.saveFailed = !writesComplete;
@@ -1141,7 +1283,7 @@ async function deleteFolder(id = state.folder) {
 }
 function startDrag(event, type, id) {
   closeContextMenu();
-  if (state.busy || !event.dataTransfer) { event.preventDefault(); return; }
+  if (state.busy || state.editor || !event.dataTransfer) { event.preventDefault(); return; }
   state.drag = { type, id };
   event.dataTransfer.setData('application/x-zhiyue-item', JSON.stringify(state.drag));
   event.dataTransfer.effectAllowed = 'move';
@@ -1275,7 +1417,8 @@ function showContextMenu(event, keyboard = false) {
     add('编辑笔记', () => editNote(id, { returnView }));
     add('编辑属性', () => editNote(id, { properties: true, returnView }));
     add('移动到…', () => openMoveDialog(id));
-    add('删除笔记', () => deleteNote(id), { danger: true });
+    add(library.isFavorite(id) ? '取消收藏' : '收藏笔记', () => library.toggle(id));
+    add('移入回收站', () => deleteNote(id), { danger: true });
   } else if (folderRow) {
     const id = Number(folderRow.dataset.id);
     const folder = state.chapters.find(item => item.id === id);
@@ -1428,13 +1571,20 @@ $('edit-note').addEventListener('pointerdown', event => {
   if (event.button === 0 && state.note) readingBeforeEdit = editorPositions.captureReading(state.note);
 });
 $('edit-note').addEventListener('click', event => {
-  if (state.note) {
+  if (state.note && state.loadingNote !== state.detailRead) {
     const reading = (event.detail ? readingBeforeEdit : null) ?? editorPositions.captureReading(state.note);
-    openEditor(state.note, { reading });
+    editNote(state.note.id, { reading, selection: state.detailRead });
   }
   readingBeforeEdit = null;
 });
 $('locate-note').addEventListener('click', locateCurrentNote);
+$('favorite-note').addEventListener('click', () => { if (state.note && !state.busy) library.toggle(state.note.id); });
+for (const name of ['favorites', 'recent']) $(name).addEventListener('click', () => chooseFolder(name));
+$('empty-import').addEventListener('click', () => readingImport.open());
+$('note-body').addEventListener('dblclick', event => {
+  if (!state.busy && state.note && !event.target.closest('a,img,button')) $('edit-note').click();
+});
+$('quick-open').addEventListener('click', () => { if (state.loaded && !state.busy) library.show(); });
 $('delete-note').addEventListener('click', () => deleteNote());
 $('close-editor').addEventListener('click', () => closeEditor());
 $('editor-dialog').addEventListener('cancel', event => { event.preventDefault(); closeEditor(); });
@@ -1478,7 +1628,7 @@ function clearSearchFilters() {
 }
 $('filter-form').addEventListener('submit', async event => {
   event.preventDefault();
-  if (searchComposing) return;
+  if (searchComposing || (state.editor && !await closeEditor())) return;
   refreshFilteredSelection();
   const first = filteredNotes()[0];
   if (!$('search-input').value.trim() || !first) return;
@@ -1557,10 +1707,17 @@ $('note-title').addEventListener('keydown', event => {
 });
 $('settings-button').addEventListener('click', openSettings);
 $('close-settings').addEventListener('click', () => $('settings-dialog').close());
-document.addEventListener('keydown', event => {
+document.addEventListener('keydown', async event => {
   if (event.isComposing || event.keyCode === 229 || !event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return;
   const key = event.key.toLowerCase();
-  if (key === 's') {
+  if (key === 'n' && $('quick-dialog').open) $('quick-dialog').close();
+  if (['p', 'n', 'e'].includes(key) && !document.querySelector('dialog[open]:not(#editor-dialog)')) {
+    event.preventDefault();
+    if (event.repeat || state.busy || !state.loaded) return;
+    if (key === 'e') { if (!state.editor && state.view === 'files' && state.note) $('edit-note').click(); return; }
+    if (state.editor && !await closeEditor()) return;
+    $(key === 'n' ? 'new-note' : 'quick-open').click();
+  } else if (key === 's') {
     event.preventDefault();
     if ($('editor-dialog').open && !document.querySelector('dialog[open]:not(#editor-dialog)') && !event.repeat && !state.busy && $('note-form').reportValidity()) saveNote(event, { keepOpen: true });
   } else if (key === 'f' && !document.querySelector('dialog[open]')) {
@@ -1605,12 +1762,31 @@ async function finishAiEdit(applied) {
       const selected = state.note?.id ?? null;
       clearDetail();
       state.loaded = false;
-      if (await reloadAll(selected)) message('已将这条 AI 建议写入笔记。');
+      if (await reloadAll(selected)) message('已将所选 AI 建议写入笔记。');
       else message('建议已写入。请点击目录旁的“重新读取”查看最新正文。', true);
     }
   } finally { setBusy(false); }
 }
-window.workspace = { reload: reloadAll, selectNote, openEditor, chooseFolder, setView, hasUnsavedChanges, beginAiEdit, finishAiEdit, openReadingExport: () => readingExport.open(), openReadingImport: () => readingImport.open() };
+function prepareClose() {
+  const editor = state.editor;
+  clearTimeout(autoTimer);
+  if (state.busy || pendingReviewRound || bodyEditor.isUploading()) return 'busy';
+  const dirty = folderDirty() || graph.hasUnsavedChanges() || editorRelations.dirty() ||
+    (editor && (editor.coverAction !== 'none' || (editor.id && !editor.membershipDone)));
+  const status = dirty ? 'dirty' : 'clean';
+  if (!editor) return status;
+  window.workspace.closeStatus = 'pending';
+  Promise.resolve(editor.pending).then(() => drafts.flush()).then(ok => {
+    window.workspace.closeStatus = ok ? status : 'failed';
+  }).catch(() => { window.workspace.closeStatus = 'failed'; });
+  return 'pending';
+}
+function aiNoteId() {
+  if (!state.loaded || state.busy || state.editor || state.loadingNote === state.detailRead || state.view !== 'files' || document.querySelector('dialog[open]') ||
+      !$('note-detail').getClientRects().length) return null;
+  return state.note?.id ?? null;
+}
+window.workspace = { aiNoteId, prepareClose, reload: reloadAll, selectNote, openEditor, chooseFolder, setView, hasUnsavedChanges, beginAiEdit, finishAiEdit, openReadingExport: () => readingExport.open(), openReadingImport: () => readingImport.open() };
 const sidebarNav = document.querySelector('.sidebar-nav');
 new ResizeObserver(() => {
   document.querySelector('.sidebar').style.setProperty('--sidebar-nav-height', `${sidebarNav.getBoundingClientRect().height}px`);
@@ -1618,7 +1794,7 @@ new ResizeObserver(() => {
 const panelSizing = createPanelSizing();
 const dialogSizing = createDialogSizing();
 workspaceMemory = createWorkspaceMemory(state, { renderTree, renderCategories, renderNotes, selectNote, setView,
-  restoreSizes: directory => { panelSizing.restore(directory); dialogSizing.restore(directory); } });
+  restoreLibrary: library.restore, restoreSizes: directory => { panelSizing.restore(directory); dialogSizing.restore(directory); } });
 async function initializeWorkspace() {
   if (await reloadAll()) await workspaceMemory.restore();
   await drafts.initialize();

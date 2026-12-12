@@ -41,7 +41,7 @@ foreach ($entry in @(Get-ChildItem -LiteralPath $releaseRoot -Recurse -Force)) {
     } elseif ($rootFiles -notcontains $relative -and -not $relative.StartsWith('www\')) {
         throw ('Unexpected payload file: ' + $relative)
     }
-    if ($entry.Name -match '^(workspace\.json($|\.)|editor-draft\.json$|\.env($|\.))') { throw 'Private workspace/draft/config files cannot be packaged.' }
+    if ($entry.Name -match '^(workspace\.json($|\.)|editor-draft(-[a-f0-9]{32})?\.json$|\.zhiyue-ai$|\.automatic-update-check$|\.env($|\.))') { throw 'Private workspace/draft/config files cannot be packaged.' }
 }
 if (-not (Test-Path -LiteralPath (Join-Path $releaseRoot 'www\index.html'))) { throw 'Missing www/index.html.' }
 $buildRoot = Split-Path $releaseRoot -Parent

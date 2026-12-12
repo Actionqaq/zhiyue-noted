@@ -8,8 +8,10 @@ const imageLayout = await readFile(new URL('../www/image-layout.js', import.meta
 const imageLayoutUrl = `data:text/javascript;base64,${Buffer.from(imageLayout).toString('base64')}`;
 const { normalizeImageWidth, normalizeImageAttributes, applyImageLayout } = await import(imageLayoutUrl);
 const source = (await readFile(new URL('../www/rich-body.js', import.meta.url), 'utf8')).replace('./note-links.js', linksUrl).replace('./image-layout.js', imageLayoutUrl);
-const { normalizeRichBody: normalize, richBodyToAnswer: answer, richBodyToText: text, legacyToDelta: legacy } =
-  await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+const bodyUrl = `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
+const { normalizeRichBody: normalize, richBodyToAnswer: answer, richBodyToText: text, legacyToDelta: legacy } = await import(bodyUrl);
+const blocks = (await readFile(new URL('../www/editor-blocks.js', import.meta.url), 'utf8')).replace('./rich-body.js', bodyUrl);
+const { markdownShortcut, clipboardOps } = await import(`data:text/javascript;base64,${Buffer.from(blocks).toString('base64')}`);
 const imageId = 'body-0123456789abcdef0123456789abcdef.png';
 
 test('legacy note links migrate to visible text and stable internal ids', () => {
@@ -125,4 +127,58 @@ test('normalization does not mutate source operations and strips only unsupporte
   assert.equal(answer(delta), '[ab](note:1)');
   assert.equal(JSON.stringify(delta), before);
   assert.equal(normalize(delta).ops[0].insert, 'ab');
+});
+
+test('formulas, table cells and code blocks keep their source on round trip', () => {
+  const value = { ops: [
+    { insert: { formula: '\\frac{x}{2}' } }, { insert: '\nif (x < y)' }, { insert: '\n', attributes: { 'code-block': 'plain' } },
+    { insert: '  return;' }, { insert: '\n', attributes: { 'code-block': true } },
+    { insert: '甲' }, { insert: '\n', attributes: { table: 'row-a' } }, { insert: '乙' }, { insert: '\n', attributes: { table: 'row-a' } },
+    { insert: '\n\n', attributes: { table: 'row-b' } }, { insert: '末\n' }
+  ] };
+  const saved = normalize(value);
+  assert.deepEqual(normalize(JSON.stringify(saved)), saved);
+  assert.deepEqual(saved.ops[2].attributes, { 'code-block': true });
+  assert.equal(text(saved), '$\\frac{x}{2}$\nif (x < y)\n  return;\n甲\n乙\n\n\n末');
+  assert.equal(answer(saved), text(saved));
+  assert.equal(answer(legacy('$x$ **literal**')), '$x$ **literal**');
+});
+
+test('formula input and table dimensions are bounded', () => {
+  for (const formula of ['', ' ', 'x'.repeat(2049), '\n', 'a\u2028b', ['foo'], 0, null, {}]) {
+    assert.equal(normalize({ ops: [{ insert: { formula } }] }), null);
+  }
+  assert.equal(normalize({ ops: [{ insert: { formula: 'a', image: imageId } }] }), null);
+  assert.equal(normalize({ ops: [{ insert: 'text', attributes: { 'code-block': true } }] }), null);
+  for (const op of [{ insert: { formula: 'x' } }, { insert: { image: imageId } }, { insert: 'link', attributes: { noteLink: 1 } }]) {
+    assert.equal(normalize({ ops: [op, { insert: '\n', attributes: { 'code-block': true } }] }), null);
+  }
+  assert.equal(normalize({ ops: [{ insert: '\n', attributes: { table: 'row-a', 'code-block': true } }] }), null);
+  assert.equal(normalize({ ops: [{ insert: '\n'.repeat(65), attributes: { table: 'row-a' } }] }), null);
+  assert.equal(normalize({ ops: Array.from({ length: 513 }, (_, i) => ({ insert: '\n', attributes: { table: 'row-' + i } })) }), null);
+  assert.deepEqual(normalize({ ops: [{ insert: '\n', attributes: { table: '../x' } }] }), { ops: [{ insert: '\n' }] });
+});
+
+test('Markdown shortcuts match complete triggers only', () => {
+  assert.deepEqual(markdownShortcut('##'), { block: ['header', 2] });
+  assert.deepEqual(markdownShortcut('>'), { block: ['blockquote', true] });
+  assert.deepEqual(markdownShortcut('1.'), { block: ['list', 'ordered'] });
+  assert.deepEqual(markdownShortcut('```'), { block: ['code-block', true] });
+  assert.deepEqual(markdownShortcut('是**重点**'), { format: 'bold', content: '重点', length: 6 });
+  assert.deepEqual(markdownShortcut('`int`'), { format: 'code', content: 'int', length: 5 });
+  assert.deepEqual(markdownShortcut('$x+1$'), { format: 'formula', content: 'x+1', length: 5 });
+  for (const literal of ['####', 'a#', '->', '$$', 'x$incomplete', '\\$5$', '*a', '** **']) assert.equal(markdownShortcut(literal), null);
+});
+
+test('pasted HTML table and code styles apply only to newlines', () => {
+  const saved = normalize({ ops: clipboardOps([
+    { insert: 'a\nb\n', attributes: { table: 1 } },
+    { insert: 'x', attributes: { table: 2, bold: true } },
+    { insert: '\ny\n', attributes: { table: 2 } },
+    { insert: 'a\n  b\n', attributes: { 'code-block': 'plain' } }
+  ]) });
+  assert.equal(text(saved), 'a\nb\nx\ny\na\n  b');
+  assert.deepEqual(saved.ops[1], { insert: '\n', attributes: { table: 'row-1' } });
+  assert.deepEqual(saved.ops[4], { insert: 'x', attributes: { bold: true } });
+  assert.deepEqual(saved.ops.at(-1), { insert: '\n', attributes: { 'code-block': true } });
 });

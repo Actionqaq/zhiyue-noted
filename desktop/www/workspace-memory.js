@@ -84,10 +84,11 @@ export function createWorkspaceMemory(state, actions) {
       const directory = info.dataDirectory.trim().replaceAll('/', '\\').replace(/\\+$/, '').toLowerCase();
       key = `zhiyue.workspace-ui.v1:${directory}`;
       actions.restoreSizes?.(directory);
+      actions.restoreLibrary?.(directory);
       const saved = JSON.parse(localStorage.getItem(key));
       if (!saved || typeof saved !== 'object' || Array.isArray(saved) || saved.version !== 1) return;
 
-      state.folder = saved.folder === null || saved.folder === 'all' || state.chapters.some(folder => folder.id === saved.folder) ? saved.folder : 'all';
+      state.folder = saved.folder === null || ['all', 'favorites', 'recent'].includes(saved.folder) || state.chapters.some(folder => folder.id === saved.folder) ? saved.folder : 'all';
       state.collapsed = new Set(Array.isArray(saved.collapsed) ? saved.collapsed.filter(id => state.chapters.some(folder => folder.id === id)) : []);
       $('search-input').value = typeof saved.keyword === 'string' && saved.keyword.length <= 1000 ? saved.keyword : '';
       $('search-field').value = ['all', 'title', 'body'].includes(saved.searchField) ? saved.searchField : 'all';

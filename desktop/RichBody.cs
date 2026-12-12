@@ -16,7 +16,7 @@ namespace StudyReviewDesktop
     {
         public const int ByteLimit = 4 * 1024 * 1024;
         const int OperationLimit = 20000;
-        static readonly HashSet<string> BooleanAttributes = new HashSet<string> { "bold", "italic", "underline", "strike", "code", "blockquote" };
+        static readonly HashSet<string> BooleanAttributes = new HashSet<string> { "bold", "italic", "underline", "strike", "code", "blockquote", "code-block" };
         static JavaScriptSerializer Serializer() => new JavaScriptSerializer { MaxJsonLength = ByteLimit * 2, RecursionLimit = 20 };
         static InvalidDataException Invalid(string detail) => new InvalidDataException("富文本正文无效：" + detail);
         public static bool IsImageId(string value) => value != null && Regex.IsMatch(value, "\\Abody-[a-f0-9]{32}\\.(png|jpg)\\z");
@@ -68,6 +68,9 @@ namespace StudyReviewDesktop
                 } else if (key == "list") {
                     if (!(value is string list) || (list != "ordered" && list != "bullet")) throw Invalid("列表样式不受支持。");
                     attrs[key] = list;
+                } else if (key == "table") {
+                    if (!(value is string row) || !Regex.IsMatch(row, @"\Arow-[a-z0-9]{1,32}\z")) throw Invalid("表格行编号无效。");
+                    attrs[key] = row;
                 } else if (key == "align") {
                     if (!(value is string align) || !new[] { "center", "right", "justify" }.Contains(align)) throw Invalid("对齐方式不受支持。");
                     attrs[key] = align;
@@ -90,17 +93,45 @@ namespace StudyReviewDesktop
                 var root = Object(Serializer().DeserializeObject(source));
                 if (root.Count != 1 || !root.TryGetValue("ops", out object value) || !(value is object[] ops) || ops.Length > OperationLimit) throw Invalid("需要 ops 数组且不能超过 20000 项。");
                 var result = new List<Dictionary<string, object>>();
+                string rowId = null;
+                int columns = 0, rows = 0;
+                bool protectedInline = false;
                 foreach (object raw in ops) {
                     var op = Object(raw);
                     if (!op.TryGetValue("insert", out object insert) || op.Keys.Any(k => k != "insert" && k != "attributes")) throw Invalid("正文只允许插入项。");
-                    bool image = !(insert is string);
-                    if (image) {
+                    bool image = false, formula = false;
+                    if (!(insert is string)) {
                         var embed = Object(insert);
-                        if (embed.Count != 1 || !embed.TryGetValue("image", out object asset) || !(asset is string name) || !IsImageId(name)) throw Invalid("图片引用必须是本地正文图片编号。");
-                        insert = new Dictionary<string, object> { { "image", name } };
+                        if (embed.Count != 1) throw Invalid("每个插入项只能包含一张图片或一个公式。");
+                        if (embed.TryGetValue("formula", out object latex)) {
+                            if (!(latex is string tex) || string.IsNullOrWhiteSpace(tex) || tex.Length > 2048 || Regex.IsMatch(tex, @"[\x00-\x1f\u2028\u2029]"))
+                                throw Invalid("公式应为不超过 2048 字符的单行 LaTeX。");
+                            formula = true;
+                        } else {
+                            if (!embed.TryGetValue("image", out object asset) || !(asset is string name) || !IsImageId(name)) throw Invalid("图片引用必须是本地正文图片编号。");
+                            image = true;
+                        }
                     }
                     var normalized = new Dictionary<string, object> { { "insert", insert } };
                     var attrs = Attributes(op.TryGetValue("attributes", out object rawAttrs) ? rawAttrs : null, image);
+                    if (formula && attrs.Count > 0) throw Invalid("公式不支持附加属性。");
+                    bool table = attrs.TryGetValue("table", out object row);
+                    if (attrs.ContainsKey("code-block") && protectedInline) throw Invalid("代码块不能包含图片、公式或笔记链接。");
+                    if (table || attrs.ContainsKey("code-block")) {
+                        if (!(insert is string lines) || lines.Length == 0 || lines.Any(c => c != '\n') ||
+                            attrs.Keys.Any(k => k != "align" && k != (table ? "table" : "code-block")))
+                            throw Invalid("表格和代码块只能标记独立的换行。");
+                        if (table) {
+                            // Quill pads short rows to the widest one. Bound both dimensions before loading a shared document.
+                            if (rowId != (string)row) { rowId = (string)row; columns = 0; rows++; }
+                            columns += lines.Length;
+                            if (columns > 64 || rows > 512) throw Invalid("单张表格最多支持 512 行、64 列。");
+                        }
+                    }
+                    if (insert is string text && text.Contains("\n")) {
+                        if (!table) { rowId = null; rows = 0; }
+                        protectedInline = attrs.ContainsKey("noteLink") && !text.EndsWith("\n", StringComparison.Ordinal);
+                    } else if (image || formula || attrs.ContainsKey("noteLink")) protectedInline = true;
                     if (attrs.Count > 0) normalized["attributes"] = attrs;
                     result.Add(normalized);
                 }
@@ -140,15 +171,14 @@ namespace StudyReviewDesktop
 
             if (oldText.IndexOfAny(new[] { '\r', '\n' }) >= 0 || newText.IndexOfAny(new[] { '\r', '\n' }) >= 0)
                 throw new InvalidDataException("富文本替换仅支持同一行的一段文字。");
-            const string image = "[图片]";
-            string visible = string.Concat(ops.Select(op => op["insert"] as string ?? image));
+            string visible = string.Concat(ops.Select(op => Projection(op["insert"])));
             int position = FindUniqueText(visible, oldText);
             foreach (var op in ops) {
                 string text = op["insert"] as string;
-                int length = text?.Length ?? image.Length;
+                int length = text?.Length ?? Projection(op["insert"]).Length;
                 if (position < length) {
                     if (text == null || oldText.Length > length - position)
-                        throw new InvalidDataException("选区含图片或跨越格式片段，请缩小到同一段文字。");
+                        throw new InvalidDataException("选区含图片、公式或跨越格式片段，请缩小到同一段文字。");
                     op["insert"] = text.Remove(position, oldText.Length).Insert(position, newText);
                     return Serialize(ops);
                 }
@@ -159,9 +189,14 @@ namespace StudyReviewDesktop
         public static int StorageVersion(string source)
         {
             if (source == null) return 1;
-            return Parse(source).Any(op => !(op["insert"] is string) && Attrs(op).Any(entry => entry.Key == "imageLayout" || entry.Key == "imageX" || entry.Key == "imageY"
+            var ops = Parse(source);
+            if (ops.Any(op => op["insert"] is Dictionary<string, object> embed && embed.ContainsKey("formula")
+                || op.TryGetValue("attributes", out object attrs) && (Object(attrs).ContainsKey("code-block") || Object(attrs).ContainsKey("table")))) return 4;
+            return ops.Any(op => !(op["insert"] is string) && Attrs(op).Any(entry => entry.Key == "imageLayout" || entry.Key == "imageX" || entry.Key == "imageY"
                 || entry.Key == "width" && !new[] { "50%", "75%", "100%" }.Contains((string)entry.Value))) ? 3 : 2;
         }
+        static string Projection(object insert) => insert is string text ? text
+            : Object(insert).TryGetValue("formula", out object formula) ? "$" + formula + "$" : "[图片]";
         static string EscapeLabel(string label) => label.Replace("\\", "\\\\").Replace("[", "\\[").Replace("]", "\\]");
         public static string ToAnswer(string source)
         {
@@ -175,7 +210,7 @@ namespace StudyReviewDesktop
                 linked = null;
             };
             foreach (var op in Parse(source)) {
-                if (!(op["insert"] is string text)) { flushLink(); answer.Append("[图片]"); continue; }
+                if (!(op["insert"] is string text)) { flushLink(); answer.Append(Projection(op["insert"])); continue; }
                 var attrs = Attrs(op);
                 long? target = attrs.TryGetValue("noteLink", out object id) ? LinkId(id) : (long?)null;
                 string[] lines = text.Split('\n');
@@ -189,7 +224,7 @@ namespace StudyReviewDesktop
             if (answer.Length > 0 && answer[answer.Length - 1] == '\n') answer.Length--;
             return answer.ToString();
         }
-        public static IEnumerable<string> ImageIds(string source) => Parse(source).Where(op => !(op["insert"] is string)).Select(op => (string)Object(op["insert"])["image"]).Distinct(StringComparer.Ordinal);
+        public static IEnumerable<string> ImageIds(string source) => Parse(source).Where(op => op["insert"] is Dictionary<string, object> embed && embed.ContainsKey("image")).Select(op => (string)Object(op["insert"])["image"]).Distinct(StringComparer.Ordinal);
         public static string MapReferences(string source, IDictionary<long, long> noteIds, IDictionary<string, string> imageIds)
         {
             if (source == null) return null;
@@ -213,7 +248,9 @@ namespace StudyReviewDesktop
                     } else finishMissing();
                 } else {
                     finishMissing();
-                    var embed = Object(op["insert"]); string name = (string)embed["image"];
+                    var embed = Object(op["insert"]);
+                    if (!embed.ContainsKey("image")) continue;
+                    string name = (string)embed["image"];
                     if (imageIds.TryGetValue(name, out string replacement)) embed["image"] = replacement;
                     else { op["insert"] = "（图片缺失，本次未包含）"; op.Remove("attributes"); }
                 }
@@ -240,12 +277,25 @@ namespace StudyReviewDesktop
         }
         public static string RenderHtml(string source, IDictionary<long, FileStore.Note> notes, IDictionary<string, string> imageDataUrls)
         {
-            var html = new StringBuilder(); var line = new StringBuilder(); string openList = null;
+            var html = new StringBuilder(); var line = new StringBuilder(); string openList = null, openRow = null;
+            bool openCode = false;
             var imageRatios = new Dictionary<string, double>(StringComparer.Ordinal); var imageBottoms = new List<string>();
             Action<Dictionary<string, object>> flush = attrs => {
                 string list = attrs.TryGetValue("list", out object listValue) ? ((string)listValue == "ordered" ? "ol" : "ul") : null;
+                string row = attrs.TryGetValue("table", out object rowValue) ? (string)rowValue : null;
+                bool code = attrs.ContainsKey("code-block");
+                if (openRow != null && row == null) { html.Append("</tr></tbody></table>"); openRow = null; }
+                if (openCode && !code) { html.Append("</code></pre>"); openCode = false; }
                 if (openList != list) { if (openList != null) html.Append("</").Append(openList).Append('>'); if (list != null) html.Append('<').Append(list).Append('>'); openList = list; }
-                string tag = list != null ? "li" : attrs.TryGetValue("header", out object header) ? "h" + header : "p";
+                if (code) {
+                    html.Append(openCode ? "\n" : "<pre><code>").Append(line);
+                    openCode = true; line.Clear(); return;
+                }
+                if (row != openRow) {
+                    html.Append(openRow == null ? "<table><tbody><tr>" : "</tr><tr>");
+                    openRow = row;
+                }
+                string tag = row != null ? "td" : list != null ? "li" : attrs.TryGetValue("header", out object header) ? "h" + header : "p";
                 if (attrs.ContainsKey("blockquote")) html.Append("<blockquote>");
                 html.Append('<').Append(tag);
                 if (attrs.TryGetValue("align", out object align)) html.Append(" style=\"text-align:").Append(align).Append("\"");
@@ -260,6 +310,8 @@ namespace StudyReviewDesktop
                 if (op["insert"] is string text) {
                     string[] parts = text.Split('\n');
                     for (int i = 0; i < parts.Length; i++) { if (parts[i].Length > 0) line.Append(Inline(parts[i], attrs, notes)); if (i + 1 < parts.Length) flush(attrs); }
+                } else if (Object(op["insert"]).ContainsKey("formula")) {
+                    line.Append("<span class=\"math-formula\">").Append(E(Projection(op["insert"]))).Append("</span>");
                 } else {
                     string id = (string)Object(op["insert"])["image"];
                     if (imageDataUrls.TryGetValue(id, out string data)) {
@@ -286,6 +338,8 @@ namespace StudyReviewDesktop
             }
             if (line.Length > 0) flush(new Dictionary<string, object>());
             if (openList != null) html.Append("</").Append(openList).Append('>');
+            if (openCode) html.Append("</code></pre>");
+            if (openRow != null) html.Append("</tr></tbody></table>");
             string minimum = imageBottoms.Count == 0 ? "" : " style=\"min-height:max(" + string.Join(",", imageBottoms) + ")\"";
             return "<div class=\"rich-layout-root\"" + minimum + ">" + html + "</div>";
         }

@@ -49,7 +49,9 @@ export function createEditorPositions({ bodyEditor, getEditor }) {
     const box = scroller.getBoundingClientRect();
     const bars = scroller === pane ? '.reading-toolbar, .reading-search' : '.rich-toolbar';
     let top = box.top;
-    for (const bar of scroller.querySelectorAll(bars)) top += bar.getBoundingClientRect().height;
+    for (const bar of scroller.querySelectorAll(bars)) {
+      if (getComputedStyle(bar).position !== 'static') top += bar.getBoundingClientRect().height;
+    }
     return { top, bottom: box.bottom };
   }
 

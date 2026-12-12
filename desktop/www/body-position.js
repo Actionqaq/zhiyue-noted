@@ -1,5 +1,7 @@
 // Reading and Quill share UTF-16 offsets. Each rich block ends in one newline
-// and each embedded image occupies one offset, regardless of its layout.
+// and each embedded image or formula occupies one offset, regardless of its layout.
+const isEmbed = node => node?.tagName === 'IMG' || node?.classList?.contains('ql-formula');
+
 export function indexBody(root) {
   const starts = new WeakMap();
   const contentEnds = new WeakMap();
@@ -13,12 +15,12 @@ export function indexBody(root) {
     starts.set(node, length);
     if (node.nodeType === Node.TEXT_NODE) {
       add(node, normalizedLength(node.data));
-    } else if (node.tagName === 'IMG') {
+    } else if (isEmbed(node)) {
       add(node, 1);
     } else if (!node.classList?.contains('ql-ui') && !node.classList?.contains('ql-cursor')) {
       for (const child of node.childNodes) visit(child);
       contentEnds.set(node, length);
-      if (/^(P|LI|H[1-3]|BLOCKQUOTE)$/.test(node.tagName)) add(node, 1);
+      if (/^(P|LI|H[1-3]|BLOCKQUOTE|TD)$/.test(node.tagName) || node.classList?.contains('ql-code-block')) add(node, 1);
     }
   }
   function normalizedLength(text) {
@@ -47,7 +49,7 @@ export function indexBody(root) {
       }
       return [node, local];
     }
-    if (node.tagName === 'IMG') return [node.parentNode, Array.prototype.indexOf.call(node.parentNode.childNodes, node)];
+    if (isEmbed(node)) return [node.parentNode, Array.prototype.indexOf.call(node.parentNode.childNodes, node)];
     return [node, node.childNodes.length];
   }
   function rect(index) {
@@ -55,7 +57,7 @@ export function indexBody(root) {
     const range = document.createRange();
     range.setStart(node, position); range.collapse(true);
     const child = node.childNodes[position];
-    if (child?.tagName === 'IMG') return child.getBoundingClientRect();
+    if (isEmbed(child)) return child.getBoundingClientRect();
     const caret = range.getBoundingClientRect();
     if (caret.height) return caret;
     // Chromium can report an empty rectangle for a caret after the final

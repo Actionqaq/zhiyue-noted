@@ -5,14 +5,16 @@ import { createImageManipulation } from './editor-image-controls.js';
 import { createHeadingPicker, createColorPicker } from './editor-format-pickers.js';
 import { createEditorOutline } from './editor-outline.js';
 import { createSelectionTools } from './editor-selection-tools.js';
+import { createEditorBlocks, registerFormula, clipboardOps } from './editor-blocks.js';
 
 const imageFormats = ['width', 'imageLayout', 'imageX', 'imageY'];
 const inlineFormats = ['bold', 'italic', 'underline', 'strike', 'code', 'color', 'background', 'size'];
-const blockFormats = ['header', 'list', 'align', 'blockquote'];
+const blockFormats = ['header', 'list', 'align', 'blockquote', 'code-block'];
 let registered = false;
 
 function registerFormats(Quill) {
   if (registered) return;
+  registerFormula(Quill);
   const Inline = Quill.import('blots/inline');
   class NoteLink extends Inline {
     static blotName = 'noteLink';
@@ -78,7 +80,7 @@ export function createRichEditor({ host, onChange = () => {}, onMessage = () => 
   let original = { answer: '', richBody: null }, lastRange = { index: 0, length: 0 }, selectedImage = null;
   let initialDocument = '', cachedValue = null;
   let pickerRange = null, pickerSession = 0;
-  let imageManipulation, outline, selectionTools;
+  let imageManipulation, outline, selectionTools, blocks;
   const dialog = host.closest('dialog'), fields = host.closest('#editor-fields');
   const toolbar = document.createElement('div'); toolbar.className = 'rich-toolbar';
   toolbar.setAttribute('role', 'group'); toolbar.setAttribute('aria-label', '正文格式');
@@ -95,8 +97,8 @@ export function createRichEditor({ host, onChange = () => {}, onMessage = () => 
   const quill = new Quill(host, {
     theme: null,
     placeholder: '从这里开始写，也可以直接粘贴图片……',
-    formats: [...inlineFormats, ...blockFormats, 'noteLink', 'image'],
-    modules: { toolbar: false, history: { delay: 600, maxStack: 100, userOnly: true }, uploader: { mimetypes: ['image/png', 'image/jpeg'], handler(range, files) { uploadImages(files, range); } } }
+    formats: [...inlineFormats, ...blockFormats, 'noteLink', 'image', 'formula', 'table'],
+    modules: { toolbar: false, table: true, history: { delay: 600, maxStack: 100, userOnly: true }, uploader: { mimetypes: ['image/png', 'image/jpeg'], handler(range, files) { uploadImages(files, range); } } }
   });
   quill.root.setAttribute('aria-label', '笔记正文');
   quill.root.setAttribute('aria-multiline', 'true'); quill.root.setAttribute('role', 'textbox');
@@ -117,6 +119,9 @@ export function createRichEditor({ host, onChange = () => {}, onMessage = () => 
   }
   function apply(name, value) {
     if (!canEdit()) return;
+    if (blockFormats.includes(name) && name !== 'align' && quill.getLines(lastRange.index, Math.max(1, lastRange.length)).some(line => line.statics.blotName === 'table')) {
+      onMessage('表格内可设置文字样式或段落对齐。', true); return;
+    }
     restoreSelection(); quill.format(name, value, 'user'); syncToolbar();
   }
   function button(parent, label, text, action, name) {
@@ -156,6 +161,7 @@ export function createRichEditor({ host, onChange = () => {}, onMessage = () => 
   });
   button(mainRow, '撤销（Ctrl+Z）', '↶', () => { quill.history.undo(); quill.focus(); }, 'undo');
   button(mainRow, '重做（Ctrl+Shift+Z）', '↷', () => { quill.history.redo(); quill.focus(); }, 'redo');
+  blocks = createEditorBlocks({ quill, toolbar, moreFormats, button, canEdit, captureSelection, restoreSelection, onMessage });
   const imageButton = button(mainRow, '插入图片，也可以在正文按 Ctrl+V 粘贴', '＋ 图片', () => { pickerRange = captureSelection(); pickerSession = session; picker.click(); });
   imageButton.classList.add('rich-insert-image');
   const moreToggle = button(mainRow, '展开更多正文格式', '更多格式', () => setMoreFormats(moreFormats.hidden));
@@ -233,6 +239,7 @@ export function createRichEditor({ host, onChange = () => {}, onMessage = () => 
   const imageHelp = document.createElement('small'); imageHelp.className = 'rich-image-help'; imageBar.append(imageHelp);
   function syncToolbar() {
     const range = captureSelection(), formats = quill.getFormat(range);
+    blocks?.sync(formats);
     heading.setValue(formats.header || ''); size.value = typeof formats.size === 'string' ? formats.size : '';
     align.value = typeof formats.align === 'string' ? formats.align : '';
     textColor.setValue(formats.color); background.setValue(formats.background);
@@ -268,6 +275,7 @@ export function createRichEditor({ host, onChange = () => {}, onMessage = () => 
   }
   async function uploadImages(files, range = captureSelection()) {
     if (!canEdit()) return;
+    if (quill.getFormat(range.index)['code-block'] || quill.getFormat(range.index).table) { onMessage('请在表格和代码块外插入图片。', true); return; }
     const images = Array.from(files);
     if (!images.length) return;
     if (images.some(file => !['image/png', 'image/jpeg'].includes(file.type) || file.size > 5 * 1024 * 1024)) { onMessage('请选择或粘贴不超过 5 MB 的 PNG / JPG 图片。', true); return; }
@@ -302,7 +310,7 @@ export function createRichEditor({ host, onChange = () => {}, onMessage = () => 
   });
   quill.clipboard.addMatcher('IMG', node => {
     const id = node.dataset.bodyImage || (node.getAttribute('src')?.startsWith(BODY_IMAGE_ORIGIN) ? node.getAttribute('src').slice(BODY_IMAGE_ORIGIN.length) : '');
-    const attributes = BodyImage.formats(node);
+    const attributes = Quill.import('formats/image').formats(node);
     return BODY_IMAGE_ID.test(id) ? new Delta().insert({ image: id }, { ...attributes, width: attributes.width || '75%' }) : new Delta();
   });
   quill.root.addEventListener('paste', event => {
@@ -314,18 +322,19 @@ export function createRichEditor({ host, onChange = () => {}, onMessage = () => 
     }
     const html = data?.getData('text/html');
     if (!html) return;
+    if (quill.getFormat(captureSelection().index)['code-block']) return;
     event.preventDefault(); event.stopImmediatePropagation();
     try {
       const converted = quill.clipboard.convert({ html, text: data.getData('text/plain') });
-      const safe = normalizeRichBody({ ops: converted.ops });
-      if (!safe) { onMessage('粘贴内容过大，请分段粘贴。', true); return; }
+      const safe = normalizeRichBody({ ops: clipboardOps(converted.ops) });
+      if (!safe) { onMessage('内容过大或格式不受支持，请分段粘贴或使用 Ctrl+Shift+V 粘贴纯文字。', true); return; }
       const tail = converted.ops[converted.ops.length - 1]?.insert;
       if (typeof tail !== 'string' || !tail.endsWith('\n')) safe.ops.pop();
       if (!safe.ops.length) { onMessage('这次粘贴没有可用的文字或本地图片；请复制图片本身或选择本地 PNG / JPG。', true); return; }
       const paste = new Delta(safe.ops), range = captureSelection();
       quill.history.cutoff(); quill.updateContents(new Delta().retain(range.index).delete(range.length).concat(paste), 'user'); quill.history.cutoff();
       restoreSelection({ index: range.index + paste.length(), length: 0 });
-      if (/<img\b/i.test(html) && !safe.ops.some(op => typeof op.insert === 'object')) onMessage('文字格式已粘贴；网页图片请单独复制图片本身，或选择本地 PNG / JPG 插入。');
+      if (/<img\b/i.test(html) && !safe.ops.some(op => op.insert.image)) onMessage('文字格式已粘贴；网页图片请单独复制图片本身，或选择本地 PNG / JPG 插入。');
     } catch { onMessage('暂时无法粘贴这段格式，请使用 Ctrl+Shift+V 粘贴纯文字后重试。', true); }
   }, true);
   quill.root.addEventListener('click', event => {
@@ -389,6 +398,7 @@ export function createRichEditor({ host, onChange = () => {}, onMessage = () => 
     getSelectedText(range = captureSelection()) { return quill.getText(range.index, range.length); },
     insertNoteLink(label, id, range = captureSelection()) {
       if (!canEdit()) throw new Error('请等待当前操作完成。');
+      if (quill.getFormat(range.index)['code-block']) throw new Error('请在代码块外插入笔记链接。');
       if (!Number.isSafeInteger(id) || id <= 0 || typeof label !== 'string' || !label.trim() || /[\r\n\u2028\u2029]/u.test(label)) throw new Error('请选择有效的笔记和单行链接文字。');
       quill.history.cutoff();
       if (range.length && quill.getText(range.index, range.length) === label) quill.formatText(range.index, range.length, 'noteLink', id, 'user');

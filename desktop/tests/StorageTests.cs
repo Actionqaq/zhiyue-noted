@@ -509,6 +509,122 @@ class StorageTests
             "Legacy links may shift by the exact replacement length");
     }
 
+    static void MultipleDraftTests(string root)
+    {
+        var store = new FileStore(root);
+        long first = Note(store, "First"), second = Note(store, "Second");
+        string a = new string('a', 32), b = new string('b', 32);
+        string old = Send(store, "PUT", "/editor-draft", Draft("legacy"), 200);
+        string pending = Send(store, "PUT", "/editor-drafts/" + a, Draft("unfinished", first), 200);
+        string another = Send(store, "PUT", "/editor-drafts/" + b, Draft("untitled"), 200);
+        store = new FileStore(root);
+        Check(((object[])Body(Send(store, "GET", "/editor-drafts", null, 200))).Length == 3, "List includes old and new drafts");
+        Check(Send(store, "GET", "/editor-drafts/legacy", null, 200) == old, "The old draft is recoverable without migration");
+        Check(Send(store, "GET", "/editor-drafts/" + a, null, 200) == pending, "Existing-note draft survives reopening");
+        Check(Send(store, "GET", "/editor-drafts/" + b, null, 200) == another, "New note draft survives reopening");
+        Send(store, "PUT", "/editor-drafts/not-a-key", Draft(), 400);
+        Send(store, "DELETE", "/editor-drafts/workspace.json", null, 400);
+        var note = Json.Deserialize<FileStore.Note>(Send(store, "GET", "/cards/" + first, null, 200));
+        Check(store.ApplyAiEdit(first, AiNotes.Revision(note), "append", null, "protected").status == 409, "AI honors a matching draft even alongside other drafts");
+        note = Json.Deserialize<FileStore.Note>(Send(store, "GET", "/cards/" + second, null, 200));
+        Check(store.ApplyAiEdit(second, AiNotes.Revision(note), "append", null, "unrelated").status == 200, "Unrelated drafts allow an AI edit");
+        string path = Path.Combine(root, "editor-draft-" + a + ".json");
+        using (var locked = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read)) {
+            Send(store, "PUT", "/editor-drafts/" + a, Draft("rejected"), 500);
+            Send(store, "DELETE", "/editor-drafts/" + a, null, 500);
+            Check(Send(store, "GET", "/editor-drafts/" + a, null, 200) == pending, "Failed overwrite and deletion preserve the original draft");
+        }
+        File.WriteAllText(path, "broken");
+        string list = Send(store, "GET", "/editor-drafts", null, 200);
+        Check(list.Contains("unreadable") && list.Contains("untitled"), "One corrupt draft does not hide the others");
+        Send(store, "DELETE", "/editor-drafts/" + b, null, 204);
+        Send(store, "GET", "/editor-drafts/" + b, null, 204);
+        Check(File.ReadAllText(path) == "broken" && Send(store, "GET", "/editor-draft", null, 200) == old, "Discard affects only the chosen key");
+        Send(store, "DELETE", "/editor-drafts/legacy", null, 204);
+        Send(store, "DELETE", "/editor-drafts/" + a, null, 204);
+        Check(Send(new FileStore(root), "GET", "/editor-drafts", null, 200) == "[]", "All drafts explicitly removed");
+        string rich = Json.Serialize(new { ops = new object[] { new { insert = new { formula = "x^2" } }, new { insert = "\n" } } });
+        string formula = Send(store, "PUT", "/editor-drafts/" + a, Json.Serialize(new {
+            noteId = first, folderId = (long?)null, question = "Formula", category = "Math", richBody = rich, baseline = (string)null
+        }), 200);
+        Check(Send(new FileStore(root), "GET", "/editor-drafts/" + a, null, 200) == formula, "A version-four rich draft is recoverable after restart");
+    }
+
+    static void TrashTests(string root)
+    {
+        var store = new FileStore(root);
+        string file = Path.Combine(root, "workspace.json");
+        long folder = Folder(store, "Folder"), first = Note(store, "One"), second = Note(store, "Two");
+        string path = "/cards/" + first, trash = "/trash/" + first;
+        string card = Send(store, "PUT", path + "/chapter", Json.Serialize(new { chapterId = folder }), 200);
+        string review = Send(store, "POST", path + "/reviews", "{\"remembered\":false}", 201);
+        Send(store, "PUT", path + "/relations/" + second, null, 204);
+        string relation = Send(store, "GET", "/note-relations", null, 200);
+        Send(store, "PUT", path + "/cover", Json.Serialize(new { dataUrl = ImageUrl(ImageFormat.Png) }), 204);
+        string cover = Send(store, "GET", path + "/cover", null, 200);
+        string scope = "?scope=folder:" + folder;
+        string[] layouts = { "/workspace-layout", "/workspace-layouts/vertical", "/workspace-layouts/horizontal" };
+        int x = 10;
+        foreach (string suffix in new[] { "", scope }) foreach (string layout in layouts)
+            Send(store, "PUT", layout + suffix, Json.Serialize(new { nodes = new[] { new { kind = "note", itemId = first, x = ++x, y = 20 } } }), 204);
+        var expected = new[] { "/workspace-layout", "/workspace-layouts", "/workspace-layout" + scope, "/workspace-layouts" + scope }
+            .ToDictionary(url => url, url => Send(store, "GET", url, null, 200));
+        var old = (Dictionary<string, object>)Body(File.ReadAllText(file));
+        old.Remove("trash");
+        string original = Json.Serialize(old);
+        File.WriteAllText(file, original);
+        store = new FileStore(root);
+        Check(Send(store, "GET", "/trash", null, 200) == "[]" && File.ReadAllText(file) == original, "Opening a legacy library never rewrites it");
+        Send(store, "DELETE", path, null, 204);
+        Send(store, "GET", path, null, 404);
+        Check(Json.Deserialize<FileStore.Workspace>(File.ReadAllText(file)).version == 4, "First deletion prevents older writers from dropping trash");
+        var export = (FileStore.ReadingSnapshot)store.PrepareReadingExport(Body("{\"scope\":\"all\"}")).body;
+        Check(export.notes.All(n => n.id != first) && !export.coverDataUrls.ContainsKey(first), "Sharing the workspace excludes trash contents and images");
+        Check(Send(store, "GET", "/trash", null, 200).Contains("One"), "Trash lists deleted items");
+        long third = Note(store, "New note");
+        Send(store, "POST", "/cards/" + third + "/reviews", "{\"remembered\":true}", 201);
+        store = new FileStore(root);
+        using (var locked = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read)) {
+            Send(store, "POST", trash + "/restore", null, 500);
+            Send(store, "DELETE", trash, null, 500);
+            Send(store, "GET", path, null, 404);
+            Check(Send(store, "GET", "/trash", null, 200).Contains("One"), "Failed restore and purge retain the complete trash item");
+        }
+        Send(store, "POST", trash + "/restore", null, 200);
+        Send(store, "POST", trash + "/restore", null, 404);
+        store = new FileStore(root);
+        Check(Send(store, "GET", path, null, 200) == card, "Restore keeps the original note and folder");
+        Check(Send(store, "GET", path + "/reviews", null, 200) == "[" + review + "]", "Restore retains review identity and time");
+        Check(Send(store, "GET", "/note-relations", null, 200) == relation, "Restore reconnects related notes");
+        Check(Send(store, "GET", path + "/cover", null, 200) == cover, "Restore recovers the same cover after multiple backup rotations");
+        foreach (var pair in expected) Check(Send(store, "GET", pair.Key, null, 200) == pair.Value, "Restore all layout scopes and directions " + pair.Key);
+        Check(Send(store, "GET", "/cards/" + third, null, 200).Contains("New note"), "Restore preserves subsequent edits");
+        Send(store, "DELETE", path, null, 204);
+        Send(store, "DELETE", "/chapters/" + folder, null, 204);
+        Send(store, "DELETE", "/cards/" + second, null, 204);
+        Send(store, "POST", trash + "/restore", null, 200);
+        store = new FileStore(root);
+        Check(Send(store, "GET", path, null, 200).Contains("\"chapterId\":null"), "Missing original folder falls back to unfiled");
+        Check(Send(store, "GET", "/note-relations", null, 200) == "[]", "While the other endpoint is deleted there is no active edge");
+        Send(store, "POST", "/trash/" + second + "/restore", null, 200);
+        Check(Send(store, "GET", "/note-relations", null, 200) == relation, "Both endpoints restored in deletion order recover one edge");
+        Send(store, "DELETE", path, null, 204);
+        Send(store, "DELETE", "/cards/" + second, null, 204);
+        Send(store, "DELETE", "/trash/" + second, null, 204);
+        store = new FileStore(root);
+        Send(store, "POST", "/trash/" + second + "/restore", null, 404);
+        Send(store, "POST", trash + "/restore", null, 200);
+        Check(Send(store, "GET", "/note-relations", null, 200) == "[]", "Purge removes dangling edges from another trash item");
+        Send(store, "DELETE", path, null, 204);
+        var corrupt = Json.Deserialize<FileStore.Workspace>(File.ReadAllText(file));
+        corrupt.trash.Single().note.id = third;
+        string damaged = Json.Serialize(corrupt);
+        File.WriteAllText(file, damaged);
+        bool rejected = false;
+        try { new FileStore(root); } catch (InvalidDataException) { rejected = true; }
+        Check(rejected && File.ReadAllText(file) == damaged, "Conflicting trash IDs cannot overwrite live notes");
+    }
+
     static void Main()
     {
         string root = Path.Combine(Path.GetTempPath(), "study-review-storage-" + Guid.NewGuid().ToString("N"));
@@ -519,6 +635,8 @@ class StorageTests
             DirectionalLayoutTests(Path.Combine(root, "directional-layouts"));
             ScopedLayoutTests(Path.Combine(root, "scoped-layouts"));
             EditorDraftTests(Path.Combine(root, "editor-draft"));
+            MultipleDraftTests(Path.Combine(root, "multiple-drafts"));
+            TrashTests(Path.Combine(root, "trash"));
             FolderManagementTests(Path.Combine(root, "folder-management"));
             FolderPropertiesTests(Path.Combine(root, "folder-properties"));
             var s = new FileStore(root);
@@ -619,7 +737,9 @@ class StorageTests
             bool rejected = false;
             try { new FileStore(root); } catch (InvalidDataException) { rejected = true; }
             Check(rejected && File.ReadAllText(Path.Combine(root, "workspace.json")) == "broken-json", "Corruption must remain untouched");
-            string future = File.ReadAllText(Path.Combine(root, "workspace.json.bak")).Replace("\"version\":1", "\"version\":999");
+            var futureData = (Dictionary<string, object>)Body(File.ReadAllText(Path.Combine(root, "workspace.json.bak")));
+            futureData["version"] = 999;
+            string future = Json.Serialize(futureData);
             File.WriteAllText(Path.Combine(root, "workspace.json"), future);
             rejected = false;
             try { new FileStore(root); } catch (InvalidDataException) { rejected = true; }

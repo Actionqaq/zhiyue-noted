@@ -46,6 +46,12 @@ test('external AI reads saved notes, queues an edit and respects revocation', { 
     assert.deepEqual((await readdir(root)).sort(), ['editor-draft.json', 'workspace.json']);
     await mkdir(inbox);
     const marker = path.join(inbox, 'enabled');
+    await writeFile(marker, 'read-only\n' + root);
+    assert.deepEqual((await request('tools/list', {})).tools.map(tool => tool.name).sort(), ['read_note', 'search_notes']);
+    const readOnly = value(await call('read_note', { noteId: 1 }));
+    const add = { noteId: 1, revision: readOnly.revision, mode: 'append', newText: '新内容' };
+    assert.equal((await call('propose_edit', add)).isError, true);
+    assert.deepEqual(await readdir(inbox), ['enabled']);
     await writeFile(marker, root);
     const search = value(await call('search_notes', { query: '二分' }));
     assert.equal(search.notes[0].title, '算法');
@@ -60,6 +66,13 @@ test('external AI reads saved notes, queues an edit and respects revocation', { 
     assert.equal(suggestion.status, 'pending');
     assert.equal(value(await call('propose_edit', edit)).proposalId, suggestion.proposalId);
     assert.deepEqual((await readdir(inbox)).sort(), [suggestion.proposalId + '.json', 'enabled'].sort());
+    const another = value(await call('propose_edit', add));
+    assert.notEqual(another.proposalId, suggestion.proposalId);
+    assert.equal((await readdir(inbox)).length, 3);
+    await writeFile(marker, 'read-only\n' + root);
+    assert.equal((await call('propose_edit', edit)).isError, true);
+    assert.equal(value(await call('read_note', { noteId: 1 })).revision, first.revision);
+    await writeFile(marker, root);
     assert.equal(JSON.parse(await readFile(storePath, 'utf8')).notes[0].answer, body);
     data.notes[0].answer = '读完以后，用户自己改了正文';
     await writeFile(storePath, JSON.stringify(data));

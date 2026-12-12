@@ -9,7 +9,7 @@
     <Product>知页</Product>
     <AssemblyTitle>知页</AssemblyTitle>
     <Company>Actionqaq</Company>
-    <Version>0.1.5</Version>
+    <Version>0.2.0</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <RootNamespace>StudyReviewDesktop</RootNamespace>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
@@ -25,6 +25,10 @@
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4258.31" />
     <Compile Include="App.cs" />
     <Compile Include="AppDialog.cs" />
+    <Compile Include="AiMenu.cs" />
+    <Compile Include="AiCodex.cs" />
+    <Compile Include="AiAssistant.cs" />
+    <Compile Include="AiAssistantDialog.cs" />
     <Compile Include="AiMcp.cs" />
     <Compile Include="AiNotes.cs" />
     <Compile Include="AiWorkspace.cs" />

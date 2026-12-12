@@ -10,11 +10,7 @@ using System.Web.Script.Serialization;
 
 namespace StudyReviewDesktop
 {
-    internal sealed class AiProposal
-    {
-        public string id, title, revision, mode, oldText, newText;
-        public long noteId;
-    }
+    internal enum AiAccess { Off, ReadOnly, Propose }
 
     internal static class AiWorkspace
     {
@@ -24,10 +20,14 @@ namespace StudyReviewDesktop
         static string Permission(string directory) => Path.Combine(Inbox(directory), "enabled");
         static string Canonical(string directory) => Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar);
 
-        public static bool IsEnabled(string directory)
+        public static AiAccess Access(string directory)
         {
             string marker = Permission(directory);
-            return File.Exists(marker) && string.Equals(File.ReadAllText(marker, Utf8), Canonical(directory), StringComparison.OrdinalIgnoreCase);
+            if (!File.Exists(marker)) return AiAccess.Off;
+            string value = File.ReadAllText(marker, Utf8);
+            // Existing grants contain only the directory. Older builds fail closed on read-only grants.
+            if (string.Equals(value, Canonical(directory), StringComparison.OrdinalIgnoreCase)) return AiAccess.Propose;
+            return string.Equals(value, "read-only\n" + Canonical(directory), StringComparison.OrdinalIgnoreCase) ? AiAccess.ReadOnly : AiAccess.Off;
         }
 
         // The GUI and multiple AI clients may operate on the same inbox.
@@ -44,24 +44,26 @@ namespace StudyReviewDesktop
             }
         }
 
-        public static void SetEnabled(string directory, bool enabled) => ChangeInbox(directory, () =>
+        public static void SetAccess(string directory, AiAccess access) => ChangeInbox(directory, () =>
         {
-            if (enabled) {
+            if (access != AiAccess.Off) {
                 Directory.CreateDirectory(Inbox(directory));
-                File.WriteAllText(Permission(directory), Canonical(directory), Utf8);
+                File.WriteAllText(Permission(directory), (access == AiAccess.ReadOnly ? "read-only\n" : "") + Canonical(directory), Utf8);
             } else if (File.Exists(Permission(directory))) {
                 File.Delete(Permission(directory));
             }
         });
 
-        static void RequireAccess(string directory)
+        static void RequireAccess(string directory, bool proposing)
         {
-            if (!IsEnabled(directory)) throw new InvalidDataException("当前知识库未开启外部 AI 接入。请在知页的“外部 AI”菜单中开启。");
+            var access = Access(directory);
+            if (access == AiAccess.Off) throw new InvalidDataException("当前知识库未开启外部 AI 接入。请在知页的“AI → 外部 AI 接入”中开启。");
+            if (proposing && access != AiAccess.Propose) throw new InvalidDataException("当前知识库为只读接入，不允许提交修改建议。");
         }
 
         public static object Call(string directory, string name, Dictionary<string, object> args)
         {
-            RequireAccess(directory);
+            RequireAccess(directory, name == "propose_edit");
             var snapshot = FileStore.ReadSavedSnapshot(directory);
             if (name == "search_notes") {
                 string query = Text(args, "query", 500, true).Trim();
@@ -96,7 +98,7 @@ namespace StudyReviewDesktop
             using (var sha = SHA256.Create())
                 proposal.id = BitConverter.ToString(sha.ComputeHash(Utf8.GetBytes(contents)), 0, 16).Replace("-", "").ToLowerInvariant();
             ChangeInbox(directory, () => {
-                RequireAccess(directory);
+                RequireAccess(directory, true);
                 string dest = ProposalFile(directory, proposal.id);
                 if (File.Exists(dest)) return;
                 if (Directory.EnumerateFiles(Inbox(directory), "*.json").Take(100).Count() == 100)
@@ -107,7 +109,7 @@ namespace StudyReviewDesktop
                     File.Move(temp, dest);
                 } finally { if (File.Exists(temp)) File.Delete(temp); }
             });
-            return new { proposalId = proposal.id, status = "pending", message = "建议已放入知页。请打开“外部 AI → 审阅修改建议”确认，原笔记尚未改变。" };
+            return new { proposalId = proposal.id, status = "pending", message = "建议已放入知页。请打开“AI → 审阅修改建议”确认，原笔记尚未改变。" };
         }
 
         static bool Contains(string value, string query) => value.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
@@ -143,6 +145,13 @@ namespace StudyReviewDesktop
             if (!Guid.TryParseExact(id, "N", out _)) throw new InvalidDataException("建议编号无效。");
             return Path.Combine(Inbox(directory), id + ".json");
         }
+        public static int PendingCount(string directory)
+        {
+            string inbox = Inbox(directory);
+            return Directory.Exists(inbox) ? Directory.EnumerateFiles(inbox, "*.json")
+                .Count(f => Guid.TryParseExact(Path.GetFileNameWithoutExtension(f), "N", out _)) : 0;
+        }
+
         public static List<AiProposal> Pending(string directory)
         {
             var proposals = new List<AiProposal>();
@@ -165,6 +174,8 @@ namespace StudyReviewDesktop
             }
             return proposals;
         }
-        public static void Remove(string directory, string id) => ChangeInbox(directory, () => File.Delete(ProposalFile(directory, id)));
+        public static void Remove(string directory, IEnumerable<AiProposal> edits) => ChangeInbox(directory, () => {
+            foreach (var edit in edits) File.Delete(ProposalFile(directory, edit.id));
+        });
     }
 }

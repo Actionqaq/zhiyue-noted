@@ -112,7 +112,12 @@ namespace StudyReviewDesktop
             if (!ready) return Error(id, -32002, "Complete the MCP initialization handshake first.");
             if (method == "tools/list") {
                 if (Value(p, "cursor") != null) return Error(id, -32602, "Unknown tools cursor.");
-                return Result(id, new { tools = Tools });
+                try {
+                    var tools = AiWorkspace.Access(directory) == AiAccess.ReadOnly ? Array.FindAll(Tools, t => t.name != "propose_edit") : Tools;
+                    return Result(id, new { tools });
+                } catch (Exception error) when (error is IOException || error is UnauthorizedAccessException || error is SecurityException) {
+                    return Error(id, -32603, "无法确认当前知识库的接入权限。");
+                }
             }
             if (method != "tools/call") return Error(id, -32601, "Method not found.");
             string name = Value(p, "name") as string;

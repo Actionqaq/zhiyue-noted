@@ -64,16 +64,18 @@ namespace StudyReviewDesktop
                 var createdAssets = new List<string>();
                 try {
                     if (string.IsNullOrEmpty(path) || !path.StartsWith("/", StringComparison.Ordinal)) Fail(400, "命令路径无效");
-                    var next = json.Deserialize<Workspace>(json.Serialize(state));
+                    // Reads and regular 600 ms draft writes do not need a copy of all notes and trash.
+                    var pending = new Lazy<Workspace>(() => json.Deserialize<Workspace>(json.Serialize(state)));
                     bool changed = false;
-                    ApiResponse result = Dispatch(next, method, path, body, ref changed, createdAssets);
+                    ApiResponse result = Dispatch(pending, method, path, body, ref changed, createdAssets);
                     if (changed) {
+                        var next = pending.Value;
                         next.version = Math.Max(next.version, next.notes.Select(n => RichBody.StorageVersion(n.richBody)).DefaultIfEmpty(1).Max());
                         Persist(next);
                         var previous = state;
                         state = next;
                         // The backup JSON still references the previous cover, so keep both generations.
-                        var keep = new HashSet<string>(next.covers.Concat(previous.covers).Select(c => c.file), StringComparer.OrdinalIgnoreCase);
+                        var keep = new HashSet<string>(CoverFiles(next).Concat(CoverFiles(previous)), StringComparer.OrdinalIgnoreCase);
                         try {
                             foreach (string file in Directory.GetFiles(assets)) {
                                 string name = Path.GetFileName(file);
@@ -174,7 +176,7 @@ namespace StudyReviewDesktop
         static Dictionary<long,ImportImage> ValidateImport(ReadingImport.Document document, out Dictionary<string,ImportImage> bodyImages)
         {
             bodyImages = new Dictionary<string, ImportImage>(StringComparer.Ordinal);
-            if (document == null || document.format != "zhiyue-html" || (document.version != 1 && document.version != 2 && document.version != 3)) Fail(400,"不支持此知页数据版本。");
+            if (document == null || document.format != "zhiyue-html" || document.version < 1 || document.version > 4) Fail(400,"不支持此知页数据版本。");
             if (string.IsNullOrWhiteSpace(document.title) || document.title.Length > 500) Fail(400,"知识库标题不能为空或超过 500 字符。");
             if (document.notes == null || document.folders == null || document.relations == null || document.covers == null || document.notes.Count > 10000 || document.folders.Count > 10000 || document.relations.Count > 10000 || document.covers.Count > 10000) Fail(400,"导入列表无效或超过 10000 项。");
             if (document.notes.Any(n=>n==null||n.id<=0||n.id>9007199254740991L) || document.folders.Any(f=>f==null||f.id<=0||f.id>9007199254740991L)) Fail(400,"导入编号无效。");
@@ -263,7 +265,7 @@ namespace StudyReviewDesktop
             }
         }
 
-        ApiResponse Dispatch(Workspace next, string method, string path, object body, ref bool changed, List<string> createdAssets)
+        ApiResponse Dispatch(Lazy<Workspace> pending, string method, string path, object body, ref bool changed, List<string> createdAssets)
         {
             var uri = new Uri("http://workspace.local" + path);
             string route = uri.AbsolutePath.TrimEnd('/');
@@ -275,18 +277,41 @@ namespace StudyReviewDesktop
             }
             string[] parts = route.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
             if (route == "/workspace-info" && method == "GET") return Reply(200, new { dataDirectory = directory });
-            if (route == "/editor-draft") {
-                if (method == "GET") return ReadEditorDraft();
+            if (route == "/editor-drafts" && method == "GET") return ListEditorDrafts();
+            if (route == "/editor-draft" || (parts.Length == 2 && parts[0] == "editor-drafts")) {
+                string file = route == "/editor-draft" ? draftFile : DraftPath(parts[1]);
+                if (method == "GET") return ReadEditorDraft(file);
                 if (method == "PUT") {
                     EditorDraft draft = DraftFields(Fields(body));
                     EnsureBodyImages(draft.richBody);
                     draft.savedAt = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
-                    PersistEditorDraft(draft);
-                    int requiredVersion = RichBody.StorageVersion(draft.richBody);
-                    if (next.version < requiredVersion) { next.version = requiredVersion; changed = true; }
+                    PersistEditorDraft(file, draft);
+                    if (state.version < draft.version) { pending.Value.version = draft.version; changed = true; }
                     return Reply(200, draft);
                 }
-                if (method == "DELETE") { File.Delete(draftFile); return Reply(204); }
+                if (method == "DELETE") { File.Delete(file); return Reply(204); }
+            }
+            var next = method == "GET" ? state : pending.Value;
+            if (route == "/trash" && method == "GET") {
+                return Reply(200, next.trash.OrderByDescending(t => t.deletedAt, StringComparer.Ordinal).Select(t => new {
+                    t.note.id, t.note.question, t.deletedAt, reviewCount = t.reviews.Count,
+                    folderMissing = t.note.chapterId.HasValue && !next.folders.Any(f => f.id == t.note.chapterId)
+                }).ToList());
+            }
+            if (parts.Length >= 2 && parts[0] == "trash") {
+                long id = RouteId(parts[1]);
+                var entry = next.trash.Find(t => t.note.id == id);
+                if (entry == null) Fail(404, "这篇笔记已不在回收站。");
+                if (parts.Length == 3 && parts[2] == "restore" && method == "POST") {
+                    RestoreNote(next, entry);
+                    changed = true;
+                    return Reply(200, new { entry.note.id, entry.note.question, entry.note.chapterId });
+                }
+                if (parts.Length == 2 && method == "DELETE") {
+                    next.trash.Remove(entry);
+                    foreach (var other in next.trash) other.relations.RemoveAll(r => r.sourceId == id || r.targetId == id);
+                    changed = true; return Reply(204);
+                }
             }
             if (route == "/body-images" && method == "POST") {
                 var input = Fields(body);
@@ -425,9 +450,7 @@ namespace StudyReviewDesktop
                         changed = true; return Reply(200, note);
                     }
                     if (method == "DELETE") {
-                        next.notes.Remove(note); next.reviews.RemoveAll(r => r.cardId == id);
-                        next.relations.RemoveAll(r => r.sourceId == id || r.targetId == id);
-                        RemovePositions(next, "note", id); next.covers.RemoveAll(c => c.cardId == id);
+                        TrashNote(next, note);
                         changed = true; return Reply(204);
                     }
                 }
@@ -481,30 +504,72 @@ namespace StudyReviewDesktop
             return Reply(404, new { message = "找不到此操作" });
         }
 
-        ApiResponse ReadEditorDraft()
+        string DraftPath(string key)
+        {
+            if (key == "legacy") return draftFile;
+            if (!Regex.IsMatch(key, @"\A[a-f0-9]{32}\z")) Fail(400, "草稿编号无效。");
+            return Path.Combine(directory, "editor-draft-" + key + ".json");
+        }
+
+        IEnumerable<string> DraftKeys()
+        {
+            yield return "legacy";
+            foreach (string file in Directory.EnumerateFiles(directory, "editor-draft-*.json")) {
+                var match = Regex.Match(Path.GetFileName(file), @"\Aeditor-draft-([a-f0-9]{32})\.json\z");
+                if (match.Success) yield return match.Groups[1].Value;
+            }
+        }
+
+        ApiResponse ListEditorDrafts()
+        {
+            var items = new List<object>();
+            foreach (string key in DraftKeys()) {
+                var result = ReadEditorDraft(DraftPath(key));
+                if (result.body is EditorDraft draft) {
+                    string excerpt = draft.answer.Length > 80 ? draft.answer.Substring(0, char.IsHighSurrogate(draft.answer[79]) ? 79 : 80) : draft.answer;
+                    items.Add(new { key, draft.noteId, draft.question, excerpt, draft.savedAt });
+                } else if (result.status != 204) items.Add(new { key, unreadable = true });
+            }
+            return Reply(200, items);
+        }
+
+        // AI writes must check all pending drafts, including the previous single-file format.
+        ApiResponse ReadEditorDraft(long noteId)
+        {
+            foreach (string key in DraftKeys()) {
+                var result = ReadEditorDraft(DraftPath(key));
+                if (result.status != 204 && (!(result.body is EditorDraft draft) || draft.noteId == noteId)) return result;
+            }
+            return Reply(204);
+        }
+
+        ApiResponse ReadEditorDraft(string file)
         {
             try {
-                var fields = Fields(json.DeserializeObject(File.ReadAllText(draftFile, Encoding.UTF8)));
+                var fields = Fields(json.DeserializeObject(File.ReadAllText(file, Encoding.UTF8)));
                 EditorDraft draft = DraftFields(fields);
-                if (fields.TryGetValue("version", out object rawVersion) && (!(rawVersion is int version) || version < draft.version || version > 3)) Fail(400, "草稿版本不受支持。");
+                if (fields.TryGetValue("version", out object rawVersion) && (!(rawVersion is int version) || version < draft.version || version > 4)) Fail(400, "草稿版本不受支持。");
                 if (!fields.TryGetValue("savedAt", out object value) || !(value is string)
                     || !DateTime.TryParseExact((string)value, "O", CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out DateTime savedAt)
                     || savedAt.Kind != DateTimeKind.Utc) Fail(400, "草稿保存时间无效");
                 draft.savedAt = (string)value;
                 return Reply(200, draft);
             } catch (FileNotFoundException) { return Reply(204); }
+            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException || error is System.Security.SecurityException) {
+                return Reply(500, new { message = "暂时无法读取这份草稿，请稍后重试。" });
+            }
             catch (Exception error) when (error is CommandError || error is ArgumentException || error is InvalidOperationException || error is FormatException || error is OverflowException) {
                 return Reply(500, new { message = "本地草稿文件损坏，已保留原文件；已保存的笔记不受影响。" });
             }
         }
 
-        void PersistEditorDraft(EditorDraft draft)
+        void PersistEditorDraft(string file, EditorDraft draft)
         {
             string temp = Path.Combine(directory, "editor-draft." + Guid.NewGuid().ToString("N") + ".tmp");
             try {
                 WriteFile(temp, new UTF8Encoding(false).GetBytes(json.Serialize(draft)));
-                if (File.Exists(draftFile)) File.Replace(temp, draftFile, null, true);
-                else File.Move(temp, draftFile);
+                if (File.Exists(file)) File.Replace(temp, file, null, true);
+                else File.Move(temp, file);
             } finally { TryDelete(temp); }
         }
 
@@ -674,6 +739,67 @@ namespace StudyReviewDesktop
             }
             return added;
         }
+        static IEnumerable<string> CoverFiles(Workspace data) =>
+            data.covers.Select(c => c.file).Concat(data.trash.Where(t => t.cover != null).Select(t => t.cover.file));
+
+        // Keep the note and its dependent records in the same atomic snapshot as the deletion.
+        static void TrashNote(Workspace data, Note note)
+        {
+            long id = note.id;
+            var entry = new TrashedNote {
+                note = note, deletedAt = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture),
+                reviews = data.reviews.FindAll(r => r.cardId == id),
+                relations = data.relations.FindAll(r => r.sourceId == id || r.targetId == id),
+                cover = data.covers.Find(c => c.cardId == id)
+            };
+            void Capture(string scope, List<Position> legacy, GraphLayouts layouts) {
+                void Add(string direction, List<Position> list) {
+                    var position = list?.Find(p => p.kind == "note" && p.itemId == id);
+                    if (position != null) entry.positions.Add(new TrashedPosition { scope = scope, direction = direction, position = position });
+                }
+                Add("legacy", legacy);
+                Add("vertical", layouts?.vertical);
+                Add("horizontal", layouts?.horizontal);
+            }
+            Capture("all", data.layout, data.graphLayouts);
+            if (data.canvasLayouts != null)
+                foreach (var pair in data.canvasLayouts) Capture(pair.Key, pair.Value.legacy, pair.Value);
+            data.version = Math.Max(data.version, 4); // Older writers would silently drop the trash.
+            data.trash.Add(entry);
+            data.notes.Remove(note);
+            data.reviews.RemoveAll(r => r.cardId == id);
+            data.relations.RemoveAll(r => r.sourceId == id || r.targetId == id);
+            RemovePositions(data, "note", id);
+            data.covers.RemoveAll(c => c.cardId == id);
+        }
+
+        static void RestoreNote(Workspace data, TrashedNote entry)
+        {
+            Note note = entry.note;
+            data.trash.Remove(entry);
+            if (note.chapterId.HasValue && !data.folders.Any(f => f.id == note.chapterId)) note.chapterId = null;
+            data.notes.Add(note);
+            data.reviews.AddRange(entry.reviews);
+            if (entry.cover != null) data.covers.Add(entry.cover);
+            foreach (Relation relation in entry.relations) {
+                // If both ends were deleted, keep the edge with whichever one is still in the trash.
+                long other = relation.sourceId == note.id ? relation.targetId : relation.sourceId;
+                var pending = data.trash.Find(t => t.note.id == other);
+                if (pending != null) pending.relations.Add(relation);
+                else data.relations.Add(relation);
+            }
+            foreach (var saved in entry.positions) {
+                GraphLayouts layouts;
+                if (saved.scope == "all") {
+                    if (saved.direction == "legacy") { data.layout.Add(saved.position); continue; }
+                    layouts = data.graphLayouts ??= new GraphLayouts();
+                } else if (data.canvasLayouts == null || !data.canvasLayouts.TryGetValue(saved.scope, out layouts)) continue;
+                if (saved.direction == "vertical") (layouts.vertical ??= new List<Position>()).Add(saved.position);
+                else if (saved.direction == "horizontal") (layouts.horizontal ??= new List<Position>()).Add(saved.position);
+                else (layouts.legacy ??= new List<Position>()).Add(saved.position);
+            }
+        }
+
         static void RemovePositions(Workspace data, string kind, long id)
         {
             Predicate<Position> matches = p => p.kind == kind && p.itemId == id;
@@ -687,9 +813,10 @@ namespace StudyReviewDesktop
                 }
             }
         }
+        static bool ValidCoordinates(Position p) => Math.Abs(p.x) <= 100000 && Math.Abs(p.y) <= 100000;
         static void ValidatePositions(List<Position> positions, HashSet<long> notes, HashSet<long> folders, Action<bool> need)
         {
-            need(positions.All(p => p != null && (p.kind == "note" ? notes.Contains(p.itemId) : p.kind == "folder" && folders.Contains(p.itemId)) && !double.IsNaN(p.x) && !double.IsNaN(p.y) && !double.IsInfinity(p.x) && !double.IsInfinity(p.y) && Math.Abs(p.x) <= 100000 && Math.Abs(p.y) <= 100000));
+            need(positions.All(p => p != null && (p.kind == "note" ? notes.Contains(p.itemId) : p.kind == "folder" && folders.Contains(p.itemId)) && ValidCoordinates(p)));
             need(positions.Select(p => p.kind + ":" + p.itemId).Distinct().Count() == positions.Count);
         }
         static Workspace NewWorkspace() => new Workspace {
@@ -699,16 +826,35 @@ namespace StudyReviewDesktop
         static void ValidateLoaded(Workspace data)
         {
             Action<bool> need = condition => { if (!condition) throw new InvalidDataException("知识库结构或引用无效"); };
-            need(data != null && (data.version == 1 || data.version == 2 || data.version == 3) && data.notes != null && data.folders != null && data.reviews != null && data.relations != null && data.layout != null && data.covers != null && data.nextIds != null);
-            foreach (Note note in data.notes) if (note?.richBody != null) {
+            need(data != null && data.version >= 1 && data.version <= 4 && data.notes != null && data.folders != null && data.reviews != null && data.relations != null && data.layout != null && data.covers != null && data.nextIds != null && data.trash != null);
+            need(data.trash.Count == 0 || data.version >= 4);
+            foreach (var entry in data.trash) {
+                need(entry?.note != null && entry.reviews != null && entry.relations != null && entry.positions != null);
+                need(DateTime.TryParseExact(entry.deletedAt, "O", CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out DateTime when) && when.Kind == DateTimeKind.Utc);
+                long id = entry.note.id;
+                need(!entry.note.chapterId.HasValue || (entry.note.chapterId > 0 && entry.note.chapterId < data.nextIds.folder));
+                need(entry.cover == null || entry.cover.cardId == id);
+                need(entry.reviews.All(r => r != null && r.cardId == id));
+                need(entry.relations.All(r => r != null && (r.sourceId == id || r.targetId == id)));
+                var keys = new HashSet<string>();
+                foreach (var p in entry.positions) {
+                    need(p?.position?.kind == "note" && p.position.itemId == id && ValidCoordinates(p.position));
+                    need(p.scope != null && Regex.IsMatch(p.scope, @"\A(all|unfiled|folder:[1-9][0-9]*)\z"));
+                    need((p.direction == "vertical" || p.direction == "horizontal" || p.direction == "legacy") && keys.Add(p.scope + ":" + p.direction));
+                }
+            }
+            var allNotes = data.notes.Concat(data.trash.Select(t => t.note)).ToList();
+            var allReviews = data.reviews.Concat(data.trash.SelectMany(t => t.reviews)).ToList();
+            foreach (Note note in allNotes) if (note?.richBody != null) {
                 need(data.version >= RichBody.StorageVersion(note.richBody)); note.richBody = RichBody.Normalize(note.richBody); note.answer = RichBody.ToAnswer(note.richBody);
             }
-            need(data.notes.All(n => n != null && n.id > 0 && !string.IsNullOrWhiteSpace(n.question) && n.question.Length <= 500 && !string.IsNullOrWhiteSpace(n.answer) && Encoding.UTF8.GetByteCount(n.answer) <= NoteBodyLimit && !string.IsNullOrWhiteSpace(n.category) && n.category.Length <= 100));
+            need(allNotes.All(n => n != null && n.id > 0 && !string.IsNullOrWhiteSpace(n.question) && n.question.Length <= 500 && !string.IsNullOrWhiteSpace(n.answer) && Encoding.UTF8.GetByteCount(n.answer) <= NoteBodyLimit && !string.IsNullOrWhiteSpace(n.category) && n.category.Length <= 100));
             need(data.folders.All(f => f != null && f.id > 0 && !string.IsNullOrWhiteSpace(f.name) && f.name.Length <= 100 && (f.description == null || f.description.Length <= 1000) && f.position > 0));
-            need(data.reviews.All(r => r != null && r.id > 0 && DateTime.TryParseExact(r.reviewedAt, "yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out _)));
+            need(allReviews.All(r => r != null && r.id > 0 && DateTime.TryParseExact(r.reviewedAt, "yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out _)));
             var notes = new HashSet<long>(data.notes.Select(n => n.id)); var folders = new HashSet<long>(data.folders.Select(f => f.id));
-            need(notes.Count == data.notes.Count && folders.Count == data.folders.Count && data.reviews.Select(r => r.id).Distinct().Count() == data.reviews.Count);
-            need(data.nextIds.note > notes.DefaultIfEmpty(0).Max() && data.nextIds.folder > folders.DefaultIfEmpty(0).Max() && data.nextIds.review > data.reviews.Select(r => r.id).DefaultIfEmpty(0).Max());
+            var allIds = new HashSet<long>(allNotes.Select(n => n.id));
+            need(allIds.Count == allNotes.Count && folders.Count == data.folders.Count && allReviews.Select(r => r.id).Distinct().Count() == allReviews.Count);
+            need(data.nextIds.note > allIds.DefaultIfEmpty(0).Max() && data.nextIds.folder > folders.DefaultIfEmpty(0).Max() && data.nextIds.review > allReviews.Select(r => r.id).DefaultIfEmpty(0).Max());
             need(data.notes.All(n => !n.chapterId.HasValue || folders.Contains(n.chapterId.Value)) && data.reviews.All(r => notes.Contains(r.cardId)));
             var byId = data.folders.ToDictionary(f => f.id);
             foreach (Folder folder in data.folders) {
@@ -716,7 +862,9 @@ namespace StudyReviewDesktop
                 while (cursor.HasValue) { need(byId.ContainsKey(cursor.Value) && visited.Add(cursor.Value)); cursor = byId[cursor.Value].parentId; }
             }
             need(data.relations.All(r => r != null && r.sourceId < r.targetId && notes.Contains(r.sourceId) && notes.Contains(r.targetId)));
-            need(data.relations.Select(r => r.sourceId + ":" + r.targetId).Distinct().Count() == data.relations.Count);
+            var relations = data.relations.Concat(data.trash.SelectMany(t => t.relations)).ToList();
+            need(relations.All(r => r.sourceId < r.targetId && allIds.Contains(r.sourceId) && allIds.Contains(r.targetId)));
+            need(relations.Select(r => r.sourceId + ":" + r.targetId).Distinct().Count() == relations.Count);
             ValidatePositions(data.layout, notes, folders, need);
             if (data.graphLayouts?.vertical != null) ValidatePositions(data.graphLayouts.vertical, notes, folders, need);
             if (data.graphLayouts?.horizontal != null) ValidatePositions(data.graphLayouts.horizontal, notes, folders, need);
@@ -730,12 +878,23 @@ namespace StudyReviewDesktop
                 if (canvas.Value.horizontal != null) ValidatePositions(canvas.Value.horizontal, notes, folders, need);
                 if (canvas.Value.legacy != null) ValidatePositions(canvas.Value.legacy, notes, folders, need);
             }
-            need(data.covers.All(c => c != null && notes.Contains(c.cardId) && (c.contentType == "image/png" || c.contentType == "image/jpeg") && c.file != null && Regex.IsMatch(c.file, "^[a-f0-9]{32}\\.(png|jpg)$")));
+            need(data.covers.All(c => c != null && notes.Contains(c.cardId)));
+            need(data.covers.Concat(data.trash.Where(t => t.cover != null).Select(t => t.cover))
+                .All(c => (c.contentType == "image/png" || c.contentType == "image/jpeg") && c.file != null && Regex.IsMatch(c.file, "^[a-f0-9]{32}\\.(png|jpg)$")));
             need(data.covers.Select(c => c.cardId).Distinct().Count() == data.covers.Count);
         }
 
         class CommandError : Exception { public int Status; public CommandError(int status, string message) : base(message) { Status = status; } }
-        public class Workspace { public int version; public List<Note> notes; public List<Folder> folders; public List<Review> reviews; public List<Relation> relations; public List<Position> layout; public GraphLayouts graphLayouts; public Dictionary<string, GraphLayouts> canvasLayouts; public List<Cover> covers; public NextIds nextIds; }
+        public class Workspace { public int version; public List<Note> notes; public List<Folder> folders; public List<Review> reviews; public List<Relation> relations; public List<Position> layout; public GraphLayouts graphLayouts; public Dictionary<string, GraphLayouts> canvasLayouts; public List<Cover> covers; public NextIds nextIds; public List<TrashedNote> trash = new List<TrashedNote>(); }
+        public class TrashedNote {
+            public Note note;
+            public string deletedAt;
+            public List<Review> reviews;
+            public List<Relation> relations;
+            public Cover cover;
+            public List<TrashedPosition> positions = new List<TrashedPosition>();
+        }
+        public class TrashedPosition { public string scope; public string direction; public Position position; }
         public class GraphLayouts { public List<Position> vertical; public List<Position> horizontal; public List<Position> legacy; }
         public class NextIds { public long note; public long folder; public long review; }
         public class Note { public long id; public string question; public string answer; public string category; public long? chapterId; public string richBody; }

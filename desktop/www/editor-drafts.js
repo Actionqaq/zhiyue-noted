@@ -1,131 +1,183 @@
 import { request } from './bridge.js';
 
-// One editor is open at a time. Draft writes are serialized so a late PUT cannot undo a DELETE.
-export function createEditorDrafts(actions) {
-  const $ = id => document.getElementById(id);
-  let stored = null, ready = false, unreadable = false, recovering = false, timer = null;
-  let queue = Promise.resolve();
+// Both lists share a compact sidebar row, keyboard-accessible dialog and per-item actions.
+export function createRecoveryList(id, label, buttonId, path) {
+  let shortcuts = document.querySelector('.recovery-shortcuts');
+  if (!shortcuts) {
+    shortcuts = document.createElement('div');
+    shortcuts.className = 'recovery-shortcuts';
+    document.querySelector('.folder-section-heading').before(shortcuts);
+  }
   const button = document.createElement('button');
-  button.id = 'recover-draft'; button.className = 'folder-shortcut'; button.type = 'button';
-  button.textContent = '↺ 恢复正文草稿'; button.hidden = true;
-  document.querySelector('.folder-section-heading').before(button);
+  button.id = buttonId; button.type = 'button'; button.className = 'folder-shortcut';
+  button.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg>${label}<span class="item-count"></span>`;
+  shortcuts.append(button);
   const dialog = document.createElement('dialog');
-  dialog.id = 'draft-dialog'; dialog.className = 'small-dialog';
-  dialog.setAttribute('aria-labelledby', 'draft-heading');
-  dialog.innerHTML = '<div class="dialog-heading"><h2 id="draft-heading">未保存的正文草稿</h2><button id="close-draft" class="icon-button" type="button" aria-label="稍后处理草稿">×</button></div><p id="draft-description" class="muted"></p><p class="muted">草稿包含文字、格式和正文图片；恢复后仍需点击保存。未保存的封面图片需要重新选择。</p><p id="draft-error" class="form-message" role="status"></p><div class="dialog-actions"><button id="discard-draft" class="quiet-button danger" type="button">丢弃草稿</button><button id="use-saved-note" class="secondary-button" type="button" hidden>使用已保存笔记</button><button id="restore-draft" class="primary-button" type="button">恢复草稿</button></div>';
+  dialog.id = `${id}-dialog`; dialog.className = 'small-dialog recovery-dialog';
+  dialog.setAttribute('aria-labelledby', `${id}-heading`);
+  dialog.innerHTML = `<div class="dialog-heading"><h2 id="${id}-heading">${label}</h2><button id="close-${id}" class="icon-button" type="button" aria-label="关闭${label}">×</button></div>
+    <p class="muted" id="${id}-description"></p><ul class="recovery-list"></ul><p class="form-message" role="status"></p>`;
   document.body.append(dialog);
-  function refresh() { button.hidden = Boolean(actions.getEditor()) || !(stored || unreadable); }
-  function enqueue(method, body) {
+  const list = dialog.querySelector('ul'), error = dialog.querySelector('.form-message');
+  dialog.querySelector('.icon-button').addEventListener('click', () => dialog.close());
+  dialog.addEventListener('cancel', event => { if (dialog.hasAttribute('aria-busy')) event.preventDefault(); });
+  function busy(value) {
+    if (value) dialog.setAttribute('aria-busy', 'true'); else dialog.removeAttribute('aria-busy');
+    for (const control of dialog.querySelectorAll('button')) control.disabled = value;
+  }
+  function show(hint) {
+    error.textContent = '';
+    list.replaceChildren();
+    dialog.querySelector('.muted').textContent = hint;
+    if (!dialog.open) dialog.showModal();
+  }
+  function item(title, detail, excerpt, actions) {
+    const row = document.createElement('li');
+    row.innerHTML = '<div class="recovery-content"><strong></strong><small></small><p></p></div><div class="recovery-actions"></div>';
+    row.querySelector('strong').textContent = title;
+    row.querySelector('small').textContent = detail;
+    row.querySelector('p').textContent = excerpt || '';
+    for (const { text, run, danger } of actions) {
+      const action = document.createElement('button');
+      action.type = 'button'; action.textContent = text;
+      action.className = danger ? 'quiet-button danger' : 'secondary-button';
+      action.setAttribute('aria-label', `${text}「${title}」`);
+      action.addEventListener('click', async () => {
+        busy(true); error.textContent = '';
+        try { await run(); }
+        catch (e) { error.textContent = e.message; }
+        finally { busy(false); }
+      });
+      row.querySelector('.recovery-actions').append(action);
+    }
+    list.append(row);
+  }
+  return { button, dialog, show, item, error, count: value => { button.querySelector('.item-count').textContent = value; } };
+}
+
+function contentValues(values) {
+  return { question: values.question, answer: values.answer, category: values.category, richBody: values.richBody ?? null };
+}
+function sameContent(left, right) {
+  return Boolean(left && right) && JSON.stringify(contentValues(left)) === JSON.stringify(contentValues(right));
+}
+function matchesBaseline(values, baseline) {
+  try { return sameContent(values, JSON.parse(baseline)); }
+  catch { return false; }
+}
+
+export function createEditorDrafts(actions) {
+  const ui = createRecoveryList('draft', '草稿箱', 'recover-draft', 'M13 5H5v15h15v-8M10 14l1-4 8-8 3 3-8 8-4 1Z');
+  const entries = new Map();
+  let timer = null, recovering = false, ready = false;
+  let queue = Promise.resolve();
+  function refresh() { ui.count(ready ? entries.size : '…'); }
+
+  // Serialize writes and cleanup so a delayed PUT cannot recreate a discarded draft.
+  function enqueue(method, key, body) {
     const operation = queue.then(async () => {
-      const response = await request('/editor-draft', { method, body });
-      if (!response.ok) throw new Error('正文草稿未能保存或清理，请保留当前内容后重试。');
-      return response.status === 204 ? null : response.json();
+      const response = await request(key ? `/editor-drafts/${key}` : '/editor-drafts', { method, body });
+      const result = response.status === 204 ? null : await response.json();
+      if (!response.ok) throw new Error(result?.message || '草稿操作未完成，请稍后重试。');
+      if (method === 'PUT') {
+        const { noteId, question, answer, savedAt } = result;
+        entries.set(key, { key, noteId, question, excerpt: answer.slice(0, 80), savedAt });
+      } else if (method === 'DELETE') entries.delete(key);
+      else if (!key) {
+        entries.clear();
+        for (const item of result) entries.set(item.key, item);
+        ready = true;
+      }
+      refresh();
+      return result;
     });
     queue = operation.catch(() => {});
     return operation;
   }
-  function snapshot(editor, values) {
-    return { noteId: editor.id, folderId: editor.targetFolder, ...contentValues(values), baseline: editor.baseline };
-  }
-  function contentValues(values) {
-    return { question: values.question, answer: values.answer, category: values.category, richBody: values.richBody ?? null };
-  }
-  function sameContent(left, right) {
-    return Boolean(left && right) && JSON.stringify(contentValues(left)) === JSON.stringify(contentValues(right));
-  }
-  function matchesBaseline(values, baseline) {
-    try { return sameContent(values, JSON.parse(baseline)); }
-    catch { return false; }
-  }
   async function clear() {
     clearTimeout(timer); timer = null;
-    await enqueue('DELETE');
-    stored = null; unreadable = false; refresh();
+    const key = actions.getEditor()?.draftKey;
+    if (key) await enqueue('DELETE', key);
   }
   async function flush() {
     clearTimeout(timer); timer = null;
     const editor = actions.getEditor();
-    if (!editor || !ready) return true;
-    const values = actions.getValues(), data = snapshot(editor, values);
+    if (!editor) return true;
+    const values = actions.getValues();
+    const clean = matchesBaseline(values, editor.baseline);
     try {
-      if (matchesBaseline(values, editor.baseline)) await clear();
-      else { stored = await enqueue('PUT', data); refresh(); }
+      if (clean) await clear();
+      else {
+        editor.draftKey ??= crypto.randomUUID().replaceAll('-', '');
+        await enqueue('PUT', editor.draftKey, { noteId: editor.id, folderId: editor.targetFolder, ...contentValues(values), baseline: editor.baseline });
+      }
       if (actions.getEditor() === editor && sameContent(actions.getValues(), values) && !actions.isBusy()) {
-        actions.status(stored ? '正文草稿已保留 · Ctrl+S 正式保存' : '正文与已保存内容一致。');
+        actions.status(clean ? '正文与已保存内容一致。' : editor.id ? '正文草稿已保留。' : '正文草稿已保留 · Ctrl+S 保存为笔记');
       }
       return true;
     } catch (error) {
-      if (actions.getEditor() === editor) actions.status(error.message, true);
+      if (actions.getEditor() === editor) actions.status(`草稿未能保存或清理。${error.message}`, true);
       return false;
     }
   }
   function changed() {
     if (!actions.getEditor()) return;
-    actions.status('正文尚未正式保存 · 正在保留草稿…');
-    // A bounded delay also saves during continuous typing, rather than waiting for typing to stop.
+    actions.status('正在保留正文草稿…');
     if (!timer) timer = setTimeout(flush, 600);
   }
-  function showRecovery() {
-    if (dialog.open) return;
-    const match = savedMatch();
-    $('draft-description').textContent = unreadable
-      ? '草稿文件暂时无法读取，原文件已保留。可以稍后再试；丢弃草稿不会删除已保存的笔记。'
-      : `「${stored?.question || '未命名笔记'}」有一份未正式保存的正文，可恢复继续编辑，或丢弃草稿。`;
-    if (match) $('draft-description').textContent = `笔记 #${match.id} 已保存了与草稿相同的内容和格式。可以使用已有笔记并清理草稿；仅在需要另一篇副本时选择“恢复为副本”。`;
-    $('use-saved-note').hidden = !match;
-    $('restore-draft').textContent = match ? '恢复为副本' : '恢复草稿';
-    $('draft-error').textContent = '';
-    $('restore-draft').disabled = !stored;
-    dialog.showModal();
-  }
-  function savedMatch() {
-    if (!stored || stored.noteId) return null;
-    return actions.getCards().find(card => sameContent(card, stored));
-  }
-  function allowOpen() {
-    if (recovering || actions.getEditor()) return true;
-    if (!ready) { actions.notify('正在检查本地草稿，请稍后再打开编辑器。'); return false; }
-    if (stored || unreadable) { showRecovery(); return false; }
-    return true;
-  }
-  button.addEventListener('click', showRecovery);
-  $('close-draft').addEventListener('click', () => dialog.close());
-  $('use-saved-note').addEventListener('click', async () => {
-    const match = savedMatch();
-    if (!match) return;
-    $('use-saved-note').disabled = true;
-    try { await clear(); dialog.close(); await actions.openSavedNote(match.id); }
-    catch (error) { $('draft-error').textContent = error.message; }
-    finally { $('use-saved-note').disabled = false; }
-  });
-  $('discard-draft').addEventListener('click', async () => {
-    $('discard-draft').disabled = true; $('restore-draft').disabled = true;
-    try { await clear(); dialog.close(); }
-    catch (error) { $('draft-error').textContent = error.message; }
-    finally { $('discard-draft').disabled = false; $('restore-draft').disabled = !stored; }
-  });
-  $('restore-draft').addEventListener('click', async () => {
-    if (!stored || recovering) return;
-    const draft = stored;
-    const card = actions.getCards().find(card => card.id === draft.noteId);
+  async function restore(key) {
+    const draft = await enqueue('GET', key);
+    if (!draft) throw new Error('草稿已不存在，请重新打开草稿箱。');
+    const card = actions.getCards().find(item => item.id === draft.noteId);
     const sameOriginal = card && (matchesBaseline(card, draft.baseline) || sameContent(card, draft));
     const folderId = actions.getFolders().some(folder => folder.id === draft.folderId) ? draft.folderId : null;
-    recovering = true; dialog.close();
-    try {
-      await actions.openEditor(sameOriginal ? card : null, { folderId, draft });
-      refresh();
-    } catch (error) { actions.notify(error.message || '草稿恢复失败，原草稿已保留。', true); }
+    const match = !draft.noteId && actions.getCards().find(item => sameContent(item, draft));
+    if (match && window.confirm(`「${match.question}」的内容和格式与草稿完全相同。是否打开已保存的笔记并清理这份草稿？\n\n选择“取消”将恢复为副本。`)) {
+      await enqueue('DELETE', key);
+      ui.dialog.close();
+      return actions.openSavedNote(match.id);
+    }
+    recovering = true; ui.dialog.close();
+    try { await actions.openEditor(sameOriginal ? card : null, { folderId, draft: { ...draft, key } }); }
+    catch (error) { actions.notify(error.message || '草稿恢复失败，原草稿已保留。', true); }
     finally { recovering = false; }
+  }
+  function show(noteId) {
+    const rows = [...entries.values()].filter(entry => !noteId || entry.noteId === noteId);
+    ui.show(!rows.length ? '目前没有草稿。' : noteId ? '这篇笔记有未保存的草稿，可以继续编辑或丢弃草稿。'
+      : '草稿保留标题、分类、正文格式和图片。封面与关联需要单独保存。');
+    for (const entry of rows.sort((a, b) => (b.savedAt || '').localeCompare(a.savedAt || ''))) {
+      const title = entry.unreadable ? '暂时无法读取的草稿' : entry.question.trim() || '未命名笔记';
+      const controls = [];
+      if (!entry.unreadable) controls.push({ text: '继续编辑', run: () => restore(entry.key) });
+      controls.push({ text: '丢弃', danger: true, run: async () => {
+        if (!window.confirm(`丢弃「${title}」的草稿？此操作无法撤销，已保存的笔记不受影响。`)) return;
+        await enqueue('DELETE', entry.key);
+        if (noteId && ![...entries.values()].some(item => item.noteId === noteId)) ui.dialog.close();
+        else show(noteId);
+      } });
+      const detail = entry.unreadable ? '原文件已保留，可以稍后重试。' :
+        `${entry.noteId ? '已有笔记' : '新笔记'} · ${new Date(entry.savedAt).toLocaleString('zh-CN')}`;
+      ui.item(title, detail, entry.excerpt, controls);
+    }
+  }
+  function allowOpen(noteId) {
+    if (recovering || !noteId || actions.getEditor()) return true;
+    if ([...entries.values()].some(item => item.noteId === noteId)) { show(noteId); return false; }
+    return true;
+  }
+  ui.button.addEventListener('click', async () => {
+    if (actions.isBusy() || actions.getEditor() || ui.button.disabled) return;
+    ui.button.disabled = true;
+    try { await enqueue('GET'); if (!actions.getEditor() && !actions.isBusy()) show(); }
+    catch (error) { actions.notify(error.message, true); }
+    finally { ui.button.disabled = false; }
   });
   return {
     allowOpen, changed, flush, clear, refresh,
     async initialize() {
-      try {
-        const response = await request('/editor-draft');
-        if (!response.ok) throw new Error('本地草稿暂时无法读取，已保存的笔记仍可阅读。');
-        stored = response.status === 204 ? null : await response.json();
-      } catch (error) { unreadable = true; actions.notify(error.message, true); }
-      finally { ready = true; refresh(); }
+      try { await enqueue('GET'); }
+      catch (error) { ui.count('!'); actions.notify(`草稿箱暂时无法读取。${error.message}`, true); }
     }
   };
 }

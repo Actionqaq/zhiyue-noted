@@ -39,3 +39,16 @@ test('each image, list line, blank paragraph and heading adds one model offset',
   assert.equal(index.offset(body, 1), 10);
   for (let position = 0; position <= 10; position++) assert.equal(index.offset(...index.point(position)), position);
 });
+
+test('each formula, table cell ending and code line ending occupies one Quill offset', () => {
+  const formula = element('SPAN', text('x plus y, with several hidden render nodes'));
+  formula.classList = { contains: name => name === 'ql-formula' };
+  const code = element('DIV', text('ab'));
+  code.classList = { contains: name => name === 'ql-code-block' };
+  const tail = text('末尾');
+  const body = element('DIV', element('P', formula), element('PRE', code), element('TABLE',
+    element('TR', element('TD', text('1')), element('TD', element('BR')))), element('P', tail));
+  const index = indexBody(body);
+  assert.equal(index.offset(tail, 0), 8);
+  for (let position = 0; position <= 11; position++) assert.equal(index.offset(...index.point(position)), position);
+});
